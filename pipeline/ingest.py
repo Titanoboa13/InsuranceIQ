@@ -1,0 +1,644 @@
+"""Module 1 — Domain Knowledge Store (ingestion orchestrator).
+
+Responsibility (CLAUDE.md Section 5, Module 1): load SEDDK PDFs → clean text →
+structure-aware chunk (ADR-1, preserving article boundaries) → embed with Gemini
+→ write a persisted FAISS index with metadata, and emit a machine-readable
+`business_rules.json`.
+
+THIS FILE currently implements ONLY the offline text→chunks stage: load → clean →
+structure-aware chunk into LangChain ``Document`` objects. The embedding / FAISS /
+business-rules stages are intentionally left as deferred stubs (incremental
+delivery, CLAUDE.md Section 10). No Gemini and no FAISS calls happen here, so this
+stage runs fully offline and is unit-testable without network or API keys (ADR-4).
+
+Why structure-aware chunking matters (ADR-1): SEDDK Genel Şartlar are organised by
+articles. Naive fixed-size splitting cuts an article mid-sentence and destroys its
+legal meaning, which is the single biggest driver of answer quality. We therefore
+detect article boundaries and keep each article together, falling back to size-based
+splitting only when an individual article is larger than ``CHUNK_SIZE``.
+
+Domain fact handled here: SEDDK documents use TWO article-numbering schemes —
+
+* ``lettered`` (kasko, konut/yangın, trafik): hierarchical markers at line start such
+  as ``A.``, ``A.1.``, ``B.3.``, ``B.3.3.2.1``, under top sections like
+  ``A - Sigortanın Kapsamı`` / ``B. Hasar ve Tazminat``.
+* ``madde`` (sağlık, hayat): ``MADDE 1 –`` / ``Madde 2-`` markers; hayat additionally
+  carries ``BİRİNCİ BÖLÜM`` / ``İKİNCİ BÖLÜM`` chapter headers.
+
+A combined boundary detector handles both; the scheme is auto-detected per document.
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import re
+from collections import Counter
+from pathlib import Path
+
+import fitz  # PyMuPDF — fast, layout-aware text extraction for multi-column legal PDFs.
+from langchain_community.vectorstores import FAISS
+from langchain_community.vectorstores.utils import DistanceStrategy
+from langchain_core.documents import Document
+from langchain_core.embeddings import Embeddings
+
+try:  # langchain 0.3 ships the splitter as its own package; keep a fallback for safety.
+    from langchain_text_splitters import RecursiveCharacterTextSplitter
+except ImportError:  # pragma: no cover - import-path compatibility shim
+    from langchain.text_splitter import RecursiveCharacterTextSplitter
+
+from pipeline import config
+from pipeline.config import FAISS_INDEX_PATH
+from pipeline.embeddings import get_embeddings
+
+logger = logging.getLogger(__name__)
+
+
+# --- Structural patterns (shared by cleaning and chunking) -------------------
+# Turkish uppercase set includes Ç Ğ İ Ö Ş Ü; we never lowercase/transliterate
+# (CLAUDE.md Section 6), so the character classes list them explicitly.
+_UPPER = "A-ZÇĞİÖŞÜ"
+
+# Lettered article marker at line start: letter + dotted number group, optional
+# trailing dot — e.g. "A.1.", "A.6", "B.3.", "B.3.3.2.1". The first capture is the
+# section letter, the second the (possibly nested) number path.
+_LETTERED_ARTICLE_RE = re.compile(rf"^([{_UPPER}])\.(\d+(?:\.\d+)*)\.?")
+
+# Lettered TOP section header: a lone capital letter, a separator, then an
+# UPPERCASE-started title — e.g. "A - Sigortanın Kapsamı", "B. Hasar ve Tazminat".
+# Requiring an uppercase letter (not a digit) after the separator keeps this
+# disjoint from an article marker like "A.1".
+_SECTION_RE = re.compile(rf"^([{_UPPER}])\s*[-–—.]\s+([{_UPPER}].*)$")
+
+# MADDE article marker: "MADDE 1 – ..." / "Madde 2- ...". The negative lookahead
+# avoids matching in-text references such as "Madde 5'e göre".
+_MADDE_RE = re.compile(rf"^(MADDE|Madde)\s+(\d+)(?![\d’'])\s*[-–—.]?\s*(.*)$")
+
+# Page furniture: standalone page numbers ("12", "- 12 -", "3/15", "Sayfa 4").
+_PAGE_NUM_RE = re.compile(
+    r"^(?:[-–—]?\s*\d{1,4}\s*[-–—]?|\d{1,3}\s*/\s*\d{1,3}|Sayfa\s+\d+)$",
+    re.IGNORECASE,
+)
+
+# Filename-stem keyword → domain label. Substring match so "kasko_2024" still maps.
+_TYPE_KEYWORDS: list[tuple[str, str]] = [
+    ("kasko", "Kasko"),
+    ("konut", "Konut"),
+    ("yangin", "Konut"),
+    ("yangın", "Konut"),
+    ("saglik", "Sağlık"),
+    ("sağlık", "Sağlık"),
+    ("saglık", "Sağlık"),
+    ("trafik", "Trafik"),
+    ("zmms", "Trafik"),
+    ("zorunlu", "Trafik"),
+    ("hayat", "Hayat"),
+]
+
+
+def _is_boundary_line(line: str) -> bool:
+    """Return True when a line starts a structural unit (section / article / MADDE).
+
+    Used by the paragraph reflow so structural headers are never glued onto the
+    body text around them, and by nothing that mutates the line — it is a pure
+    predicate.
+    """
+    return bool(
+        _LETTERED_ARTICLE_RE.match(line)
+        or _SECTION_RE.match(line)
+        or _MADDE_RE.match(line)
+    )
+
+
+def load_pdf_text(pdf_path: Path) -> str:
+    """Extract raw text from a single SEDDK PDF, page by page, in reading order.
+
+    Pages are joined with the form-feed character ("\\f") so that downstream
+    cleaning can still see page boundaries (needed to detect repeated running
+    headers/footers) while the return value remains plain concatenated text.
+
+    Some annex pages are scanned images and yield little or no text — that is
+    expected and acceptable; we deliberately do NOT run OCR (out of scope).
+
+    Args:
+        pdf_path: Path to the source PDF.
+
+    Returns:
+        Raw, not-yet-cleaned document text with "\\f" between pages.
+    """
+    pages: list[str] = []
+    # Context manager guarantees the file handle is released even on error.
+    with fitz.open(str(pdf_path)) as doc:
+        for page in doc:
+            # "text" mode preserves natural reading order for legal prose.
+            pages.append(page.get_text("text"))
+    return "\f".join(pages)
+
+
+def _normalize_ws(line: str) -> str:
+    """Collapse internal whitespace so repeated-line detection is robust to spacing."""
+    return re.sub(r"\s+", " ", line).strip()
+
+
+def _reflow(lines: list[str]) -> str:
+    """Join wrapped lines into paragraphs while keeping structural headers intact.
+
+    PDF extraction hard-wraps prose at arbitrary points. We merge consecutive
+    non-structural lines into a single paragraph so an article reads as continuous
+    text, but we never merge across a blank line or a structural header (article /
+    section / MADDE), which keeps every boundary marker at the start of its own
+    line for the chunker. Hyphenated line breaks ("kelime-\\ndevam") and the
+    mid-dot "·" continuation artifact are stitched back together.
+    """
+    out: list[str] = []
+    buffer = ""
+
+    def flush() -> None:
+        nonlocal buffer
+        if buffer.strip():
+            out.append(buffer.strip())
+        buffer = ""
+
+    for s in lines:
+        if s == "":
+            flush()  # blank line == paragraph break
+            continue
+        if _is_boundary_line(s):
+            flush()
+            out.append(s)  # header stays on its own line
+            continue
+        if not buffer:
+            buffer = s
+        elif buffer.endswith("·"):
+            # Mid-dot continuation artifact: drop it and join without a space.
+            buffer = buffer[:-1].rstrip() + s
+        elif buffer.endswith("-") and re.search(rf"[{_UPPER}a-zçğıöşü]-$", buffer) and s[:1].islower():
+            # True hyphenation: letter + "-" at line end joined to a lowercase start.
+            buffer = buffer[:-1] + s
+        else:
+            buffer = f"{buffer} {s}"
+    flush()
+    return "\n".join(out)
+
+
+def clean_text(raw: str) -> str:
+    """Normalise extracted text without distorting the official legal wording.
+
+    Steps:
+        * Drop standalone page numbers and running headers/footers — lines that
+          recur on most pages (detected via the per-page "\\f" boundaries).
+        * Reflow mid-sentence line breaks into paragraphs, fix hyphenation, and
+          normalise the "·" continuation artifact and repeated whitespace.
+
+    Deliberately PRESERVED (they are part of the official text): inline
+    annotations like ``(Değişik:RG-...)``, ``(Mülga:RG-...)``, ``(Ek:RG-...)``,
+    footnote markers, and Turkish characters exactly as written. We are also
+    CONSERVATIVE about OCR-like artifacts in older documents (e.g. "A.l-",
+    "infılak"): they are left untouched rather than auto-"corrected", because a
+    wrong correction would silently change legal meaning.
+
+    Args:
+        raw: Output of :func:`load_pdf_text` (pages separated by "\\f").
+
+    Returns:
+        Cleaned text ready for structure-aware chunking.
+    """
+    if not raw:
+        return ""
+
+    pages = raw.split("\f")
+    num_pages = len(pages)
+
+    # Identify running headers/footers: short lines appearing on most pages.
+    line_freq: Counter[str] = Counter()
+    for page in pages:
+        seen = {_normalize_ws(ln) for ln in page.splitlines() if ln.strip()}
+        line_freq.update(seen)
+
+    repeated: set[str] = set()
+    if num_pages >= 3:
+        threshold = max(2, int(num_pages * 0.5))
+        for line, count in line_freq.items():
+            # Be conservative: only short, non-structural lines qualify as furniture.
+            if count >= threshold and len(line) <= 80 and not _is_boundary_line(line):
+                repeated.add(line)
+
+    kept: list[str] = []
+    for page in pages:
+        for raw_line in page.splitlines():
+            line = re.sub(r"[ \t]+", " ", raw_line).strip()
+            if not line:
+                kept.append("")  # preserve paragraph breaks for reflow
+                continue
+            if _PAGE_NUM_RE.match(line):
+                continue
+            if _normalize_ws(line) in repeated:
+                continue
+            kept.append(line)
+
+    return _reflow(kept)
+
+
+def detect_document_type(pdf_path: Path) -> str:
+    """Map a PDF filename stem to its insurance-domain label.
+
+    kasko→"Kasko", konut/yangın→"Konut", saglik→"Sağlık", trafik→"Trafik",
+    hayat→"Hayat". Unknown stems are returned verbatim and logged, so an
+    unrecognised document is surfaced rather than silently mislabelled
+    (CLAUDE.md Section 10: no silent assumptions).
+
+    Args:
+        pdf_path: Path whose stem encodes the domain.
+
+    Returns:
+        A human-readable domain label, or the raw stem if unrecognised.
+    """
+    stem = pdf_path.stem
+    lowered = stem.lower()
+    for keyword, label in _TYPE_KEYWORDS:
+        if keyword in lowered:
+            return label
+    logger.warning("Unknown document type for %s; using stem '%s' as type", pdf_path.name, stem)
+    return stem
+
+
+def detect_scheme(text: str) -> str:
+    """Decide whether a document uses the ``madde`` or ``lettered`` numbering scheme.
+
+    We count line-start markers of each kind; ``madde`` wins only when MADDE
+    markers are present and outnumber lettered-article markers. This prevents a
+    stray reference in a lettered document from flipping the scheme, and vice
+    versa.
+
+    Args:
+        text: Cleaned document text.
+
+    Returns:
+        Either ``"madde"`` or ``"lettered"``.
+    """
+    madde = 0
+    lettered = 0
+    for raw_line in text.split("\n"):
+        s = raw_line.strip()
+        if not s:
+            continue
+        if _MADDE_RE.match(s):
+            madde += 1
+        elif _LETTERED_ARTICLE_RE.match(s):
+            lettered += 1
+    return "madde" if madde > lettered and madde > 0 else "lettered"
+
+
+def _emit_documents(
+    article_id: str,
+    title: str,
+    scheme: str,
+    lead: list[str],
+    header: str,
+    body: list[str],
+    document_name: str,
+    document_type: str,
+) -> list[Document]:
+    """Turn one assembled article (lead-in + header + body) into one or more Documents.
+
+    The article header and its body always stay in the SAME chunk. An article is
+    kept whole when it fits within ``CHUNK_SIZE``. Only when it is larger do we fall
+    back to ``RecursiveCharacterTextSplitter`` with a 1-based ``part`` index, keeping
+    the SAME ``article_id``/``title`` on every sub-chunk so citations stay accurate
+    (ADR-1 fallback).
+
+    ``lead`` holds any folded-in lead-in text (document title / top-section label)
+    that precedes this article. In the oversized path we glue ``lead + header +
+    first body paragraph`` into a single segment before splitting: otherwise the
+    short header line becomes its own ``\\n`` segment that the splitter cannot merge
+    forward into a large first paragraph, leaving the header stranded in a chunk of
+    its own.
+
+    Args:
+        article_id: Stable id (e.g. "A.6", "Madde 9") — never empty.
+        title: Article heading text (may be empty).
+        scheme: "lettered" | "madde".
+        lead: Lead-in lines folded into this article (may be empty).
+        header: The article header line itself.
+        body: Body/sub-article lines following the header.
+        document_name: Source name for metadata.
+        document_type: Domain label for metadata.
+
+    Returns:
+        One Document if the article fits ``CHUNK_SIZE``, else N part-indexed Documents.
+    """
+    base_meta = {
+        "document": document_name,
+        "document_type": document_type,
+        "scheme": scheme,
+        "article_id": article_id,
+        "title": title,
+    }
+
+    full_text = "\n".join([*lead, header, *body]).strip()
+    if len(full_text) <= config.CHUNK_SIZE:
+        return [Document(page_content=full_text, metadata=dict(base_meta))]
+
+    # Oversized: keep the header attached to the body by gluing the lead-in, header
+    # and first body paragraph into one segment, then size-split the remainder.
+    front = " ".join([*lead, header, *body[:1]]).strip()
+    rest = body[1:]
+    split_input = front if not rest else front + "\n" + "\n".join(rest)
+
+    splitter = RecursiveCharacterTextSplitter(
+        chunk_size=config.CHUNK_SIZE,
+        chunk_overlap=config.CHUNK_OVERLAP,
+    )
+    docs: list[Document] = []
+    for part_index, part in enumerate(splitter.split_text(split_input), start=1):
+        meta = dict(base_meta)
+        meta["part"] = part_index  # marks this as one slice of a split article
+        docs.append(Document(page_content=part, metadata=meta))
+    return docs
+
+
+def chunk_by_articles(text: str, document_name: str, document_type: str) -> list[Document]:
+    """Split cleaned text into article-aware ``Document`` chunks (ADR-1).
+
+    A new chunk starts ONLY at a real top-level article boundary:
+
+    * lettered scheme — section letter + first number group (e.g. ``A.1``, ``B.3``).
+      Deeper sub-numbering (``A.5.2``, ``B.3.3.2.1``) and digit-led sub-items
+      (``2.1-``, ``1.1-``) NEVER start a new chunk; they stay inside the parent.
+    * madde scheme — every ``MADDE``/``Madde n`` marker.
+
+    The header line and every following line up to the NEXT top-level boundary live
+    in the SAME chunk. Text that is not itself an article — the document title and
+    bare top-section labels (``A - Sigortanın Kapsamı``, ``B. Hasar ve Tazminat``) —
+    is NOT emitted as its own chunk; it is carried forward and folded into the next
+    real article as a lead-in. Consequently no chunk ever has an empty ``article_id``.
+
+    Args:
+        text: Cleaned document text.
+        document_name: Source name stored in metadata (provenance).
+        document_type: Domain label stored in metadata.
+
+    Returns:
+        Ordered list of ``Document`` with metadata
+        ``{document, document_type, scheme, article_id, title[, part]}``.
+    """
+    scheme = detect_scheme(text)
+    articles: list[dict[str, object]] = []
+    carry: list[str] = []  # lead-in text awaiting the next real article boundary
+    current: dict[str, object] | None = None
+    current_top: str | None = None
+
+    def open_article(article_id: str, title: str, header: str) -> None:
+        """Start a new article, folding any pending lead-in (carry) into it."""
+        nonlocal current, carry
+        current = {"id": article_id, "title": title, "lead": list(carry), "header": header, "body": []}
+        carry = []
+        articles.append(current)
+
+    for raw_line in text.split("\n"):
+        s = raw_line.strip()
+        if not s:
+            continue
+
+        if scheme == "madde":
+            madde = _MADDE_RE.match(s)
+            if madde:
+                title = madde.group(3).strip().lstrip("-–—.: )").strip()
+                open_article(f"Madde {madde.group(2)}", title, s)
+                current_top = None
+                continue
+        else:
+            article = _LETTERED_ARTICLE_RE.match(s)
+            if article:
+                top_id = f"{article.group(1)}.{article.group(2).split('.')[0]}"
+                if top_id != current_top:
+                    title = s[article.end():].lstrip(" .-–—:)\t").strip()
+                    open_article(top_id, title, s)
+                    current_top = top_id
+                else:
+                    current["body"].append(s)  # type: ignore[index] - deeper sub-number
+                continue
+            if _SECTION_RE.match(s):
+                # A bare section label opens no chunk: close the current article and
+                # carry the label forward as lead-in for the next real article.
+                carry.append(s)
+                current = None
+                current_top = None
+                continue
+
+        # Plain body line: attach to the open article, else hold it as lead-in.
+        if current is None:
+            carry.append(s)
+        else:
+            current["body"].append(s)  # type: ignore[index]
+
+    # Trailing lead-in with no following article: fold into the last article rather
+    # than drop content (and never emit an empty-article_id chunk).
+    if carry and articles:
+        articles[-1]["body"].extend(carry)  # type: ignore[index]
+
+    results: list[Document] = []
+    for art in articles:
+        results.extend(
+            _emit_documents(
+                art["id"],  # type: ignore[index]
+                art["title"],  # type: ignore[index]
+                scheme,
+                art["lead"],  # type: ignore[index]
+                art["header"],  # type: ignore[index]
+                art["body"],  # type: ignore[index]
+                document_name,
+                document_type,
+            )
+        )
+    return results
+
+
+def build_chunks_from_pdfs(raw_pdfs_path: Path = config.RAW_PDFS_PATH) -> list[Document]:
+    """Load → clean → chunk every PDF in ``raw_pdfs_path`` into ``Document`` chunks.
+
+    No embeddings, no FAISS, no network — this is the offline text→chunks stage.
+
+    Args:
+        raw_pdfs_path: Directory of source SEDDK PDFs.
+
+    Returns:
+        All article chunks across all documents (empty if the directory is missing
+        or holds no PDFs — both are logged rather than raised).
+    """
+    raw_pdfs_path = Path(raw_pdfs_path)
+    if not raw_pdfs_path.exists():
+        logger.warning("Raw PDF directory not found: %s", raw_pdfs_path)
+        return []
+
+    pdf_paths = sorted(raw_pdfs_path.glob("*.pdf"))
+    if not pdf_paths:
+        logger.warning("No PDF files found in %s", raw_pdfs_path)
+        return []
+
+    all_chunks: list[Document] = []
+    for pdf_path in pdf_paths:
+        raw = load_pdf_text(pdf_path)
+        page_count = raw.count("\f") + 1 if raw else 0
+        cleaned = clean_text(raw)
+        document_type = detect_document_type(pdf_path)
+        scheme = detect_scheme(cleaned)
+        chunks = chunk_by_articles(cleaned, pdf_path.stem, document_type)
+        article_count = len({c.metadata["article_id"] for c in chunks if c.metadata["article_id"]})
+        logger.info(
+            "%s: pages=%d, cleaned_chars=%d, scheme=%s, articles=%d, chunks=%d",
+            pdf_path.name,
+            page_count,
+            len(cleaned),
+            scheme,
+            article_count,
+            len(chunks),
+        )
+        all_chunks.extend(chunks)
+    return all_chunks
+
+
+# --- Embedding + FAISS index stage (Module 1) --------------------------------
+# Unlike the offline text→chunks stage above, this stage DOES make real Gemini
+# embedding calls (through the single provider boundary in pipeline.embeddings).
+
+
+def build_faiss_index(
+    documents: list[Document], embeddings: Embeddings | None = None
+) -> FAISS:
+    """Embed ``documents`` and build an in-memory FAISS vector store (ADR-1 metadata kept).
+
+    Cosine similarity is enforced two ways that must agree: ``normalize_L2=True``
+    L2-normalises every vector, and ``distance_strategy=COSINE`` makes the store use
+    an inner-product index — inner product over unit vectors *is* cosine similarity.
+    This also makes scores read "higher = more similar" (see ``DISTANCE_STRATEGY`` in
+    config) and neutralises any magnitude differences introduced by MRL-truncated
+    768-dim vectors, so similarity reflects direction (meaning), not length.
+
+    Each ``Document``'s metadata
+    (``{document, document_type, scheme, article_id, title[, part]}``) is carried
+    into the store by ``FAISS.from_documents``, so retrieved hits keep the provenance
+    needed for mandatory citations (ADR-2).
+
+    Args:
+        documents: Article chunks from :func:`build_chunks_from_pdfs`.
+        embeddings: Embedding client to use. Defaults to the Gemini provider via
+            :func:`get_embeddings`; tests inject a deterministic fake to stay offline.
+
+    Returns:
+        A populated :class:`FAISS` vector store (not yet persisted).
+    """
+    if embeddings is None:
+        embeddings = get_embeddings()
+
+    index = FAISS.from_documents(
+        documents,
+        embeddings,
+        distance_strategy=DistanceStrategy.COSINE,
+        normalize_L2=True,
+    )
+    logger.info("Built FAISS index with %d vectors.", index.index.ntotal)
+    return index
+
+
+def persist_index(index: FAISS, path: Path = FAISS_INDEX_PATH) -> None:
+    """Save a FAISS store (``index.faiss`` + ``index.pkl``) to ``path`` on disk.
+
+    The index is a build artifact, not source (ADR-5): it is regenerated from the
+    PDFs and is gitignored. ``save_local`` creates the directory if needed.
+
+    Args:
+        index: The vector store returned by :func:`build_faiss_index`.
+        path: Destination directory (defaults to ``FAISS_INDEX_PATH``).
+    """
+    index.save_local(str(path))
+    logger.info("Persisted FAISS index to %s", path)
+
+
+def ingest(rebuild: bool = False) -> None:
+    """Run the full embed→index→persist stage, idempotently and cost-aware.
+
+    Embedding calls cost money and quota, so we refuse to silently rebuild: if an
+    index already exists (an ``index.faiss`` file is present) and ``rebuild`` is
+    False, we log and return WITHOUT making any API call. ``--rebuild`` forces a
+    fresh build (e.g. after the PDFs or chunking change).
+
+    Args:
+        rebuild: When True, rebuild even if an index already exists on disk.
+    """
+    index_file = FAISS_INDEX_PATH / "index.faiss"
+    if index_file.exists() and not rebuild:
+        logger.info("Index already exists; use --rebuild to force.")
+        return
+
+    documents = build_chunks_from_pdfs()
+    if not documents:
+        logger.warning("No chunks produced (no PDFs found); nothing to index.")
+        return
+
+    index = build_faiss_index(documents)
+    persist_index(index)
+
+    doc_count = len({str(d.metadata["document"]) for d in documents})
+    logger.info(
+        "Ingestion complete: docs=%d, chunks=%d, vectors=%d, path=%s",
+        doc_count,
+        len(documents),
+        index.index.ntotal,
+        FAISS_INDEX_PATH,
+    )
+
+
+def emit_business_rules(chunks: list[Document]) -> None:
+    """Write key insurance rules to `business_rules.json` (deferred to the next step)."""
+    raise NotImplementedError("Business-rules stage is implemented in a later ingestion step.")
+
+
+def _preview() -> None:
+    """Print a per-document chunking preview (no API calls) for manual inspection."""
+    chunks = build_chunks_from_pdfs()
+    if not chunks:
+        print("No chunks produced (no PDFs found in data/raw_pdfs/).")
+        return
+
+    by_document: dict[str, list[Document]] = {}
+    for chunk in chunks:
+        by_document.setdefault(str(chunk.metadata["document"]), []).append(chunk)
+
+    for name, doc_chunks in by_document.items():
+        first = doc_chunks[0].metadata
+        article_count = len({c.metadata["article_id"] for c in doc_chunks if c.metadata["article_id"]})
+        print(
+            f"\n=== {name} | type={first['document_type']} | scheme={first['scheme']} "
+            f"| articles={article_count} | chunks={len(doc_chunks)} ==="
+        )
+        for chunk in doc_chunks[:3]:
+            snippet = chunk.page_content[:200].replace("\n", " ")
+            print(f"  [{chunk.metadata['article_id']}] {chunk.metadata['title']}")
+            print(f"    {snippet}")
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    parser = argparse.ArgumentParser(
+        description=(
+            "InsuranceIQ ingestion. Default builds the FAISS index (real Gemini "
+            "embedding calls); --preview stays fully offline."
+        )
+    )
+    parser.add_argument(
+        "--preview",
+        action="store_true",
+        help="Build chunks from PDFs and print a per-document preview (no API calls).",
+    )
+    parser.add_argument(
+        "--rebuild",
+        action="store_true",
+        help="Force a fresh index even if one already exists (makes API calls).",
+    )
+    args = parser.parse_args()
+
+    if args.preview:
+        _preview()  # offline path: never touches the network
+    else:
+        ingest(rebuild=args.rebuild)

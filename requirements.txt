@@ -1,0 +1,28 @@
+# InsuranceIQ — pinned dependencies.
+# Versions are mutually compatible (LangChain 0.3.x line uses Pydantic v2).
+# Pinned for reproducible builds per CLAUDE.md Section 10.
+
+# --- Config / validation ---
+python-dotenv==1.0.1
+pydantic==2.9.2
+
+# --- RAG framework + providers ---
+langchain==0.3.7
+langchain-community==0.3.5
+langchain-google-genai==2.0.4
+google-generativeai==0.8.3
+
+# --- Vector store ---
+faiss-cpu==1.9.0
+
+# --- PDF parsing ---
+pymupdf==1.24.13
+
+# --- Serving: API + UI ---
+fastapi==0.115.4
+uvicorn[standard]==0.32.0
+streamlit==1.39.0
+
+# --- Tests ---
+pytest==8.3.3
+pytest-mock==3.14.0

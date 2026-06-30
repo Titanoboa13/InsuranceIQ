@@ -1,0 +1,22 @@
+# --- Secrets & environment ---
+.env
+*.env
+# Keep the template tracked (exception to the *.env rule above)
+!.env.example
+
+# --- Build artifacts (generated from PDFs, never source of truth) ---
+data/faiss_index/
+data/raw_pdfs/
+
+# --- Python ---
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+
+# --- Evaluation outputs ---
+evaluation/results/
+
+# --- OS ---
+.DS_Store

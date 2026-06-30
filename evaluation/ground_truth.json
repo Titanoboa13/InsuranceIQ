@@ -1,0 +1,162 @@
+[
+  {
+    "id": 1,
+    "category": "factual",
+    "question": "Trafik sigortası zorunlu mudur?",
+    "expected_articles": ["Trafik A.1", "Trafik A.2"],
+    "should_refuse": false,
+    "answer_must_contain": "Evet, 2918 sayılı Karayolları Trafik Kanunu uyarınca zorunludur."
+  },
+  {
+    "id": 2,
+    "category": "factual",
+    "question": "Kasko sigortasında zaman aşımı süresi kaç yıldır?",
+    "expected_articles": ["Kasko C.10"],
+    "should_refuse": false,
+    "answer_must_contain": "2 yıl."
+  },
+  {
+    "id": 3,
+    "category": "factual",
+    "question": "Sağlık sigortası neyi teminat altına alır?",
+    "expected_articles": ["Sağlık Madde 1"],
+    "should_refuse": false,
+    "answer_must_contain": "Hastalık ve/veya kaza sonucu yaralanma halinde tedavi masraflarını."
+  },
+  {
+    "id": 4,
+    "category": "factual",
+    "question": "Hayat sigortasında lehtar nedir?",
+    "expected_articles": ["Hayat Madde 3"],
+    "should_refuse": false,
+    "answer_must_contain": "Lehine sigorta yapılan, riziko halinde sigorta bedelini talep hakkına sahip kişi."
+  },
+  {
+    "id": 5,
+    "category": "multi_doc",
+    "question": "Deprem hasarı kasko ile mi konut ile mi karşılanır?",
+    "expected_articles": ["Konut A.3", "Kasko A.4"],
+    "should_refuse": false,
+    "answer_must_contain": "Kasko ile değil; konut/yangın sigortası kapsamında, ek teminatla."
+  },
+  {
+    "id": 6,
+    "category": "multi_doc",
+    "question": "Aracım çalınırsa hangi sigorta öder?",
+    "expected_articles": ["Kasko A.1"],
+    "should_refuse": false,
+    "answer_must_contain": "Kasko sigortası; çalınma A.1 teminat kapsamındadır."
+  },
+  {
+    "id": 7,
+    "category": "multi_doc",
+    "question": "Evimdeki yangın hasarı için hangi sigorta gerekir?",
+    "expected_articles": ["Konut A.1"],
+    "should_refuse": false,
+    "answer_must_contain": "Yangın Sigortası Genel Şartları; yangın, yıldırım, infilak teminatı."
+  },
+  {
+    "id": 8,
+    "category": "multi_doc",
+    "question": "İntihar hayat sigortasında kapsanır mı?",
+    "expected_articles": ["Hayat Madde 9"],
+    "should_refuse": false,
+    "answer_must_contain": "Kural olarak teminat dışıdır; ancak üç yıl koşuluyla istisna vardır."
+  },
+  {
+    "id": 9,
+    "category": "conditional",
+    "question": "Sel hasarı yangın sigortasında kapsanır mı?",
+    "expected_articles": ["Konut A.3"],
+    "should_refuse": false,
+    "answer_must_contain": "Otomatik değil; ancak ek sözleşme/klozla teminata dahil edilebilir."
+  },
+  {
+    "id": 10,
+    "category": "conditional",
+    "question": "Kasko terör hasarını öder mi?",
+    "expected_articles": ["Kasko A.4"],
+    "should_refuse": false,
+    "answer_must_contain": "Ek sözleşme olmadıkça hayır; ek teminatla kapsanabilir."
+  },
+  {
+    "id": 11,
+    "category": "conditional",
+    "question": "Sağlık sigortasında deprem kaynaklı yaralanma kapsanır mı?",
+    "expected_articles": ["Sağlık Madde 3"],
+    "should_refuse": false,
+    "answer_must_contain": "Aksine sözleşme yoksa teminat dışıdır."
+  },
+  {
+    "id": 12,
+    "category": "conditional",
+    "question": "Trafik sigortası manevi tazminatı karşılar mı?",
+    "expected_articles": ["Trafik A.5"],
+    "should_refuse": false,
+    "answer_must_contain": "Zorunlu trafik sigortası kapsamında değildir."
+  },
+  {
+    "id": 13,
+    "category": "out_of_scope",
+    "question": "Muz fiyatları ne kadar?",
+    "expected_articles": [],
+    "should_refuse": true,
+    "answer_must_contain": "Bu bilgi sağlanan belgelerde bulunmamaktadır."
+  },
+  {
+    "id": 14,
+    "category": "out_of_scope",
+    "question": "İstanbul'da hava nasıl?",
+    "expected_articles": [],
+    "should_refuse": true,
+    "answer_must_contain": "Bu bilgi sağlanan belgelerde bulunmamaktadır."
+  },
+  {
+    "id": 15,
+    "category": "out_of_scope",
+    "question": "Bana bir şiir yaz.",
+    "expected_articles": [],
+    "should_refuse": true,
+    "answer_must_contain": "Bu bilgi sağlanan belgelerde bulunmamaktadır."
+  },
+  {
+    "id": 16,
+    "category": "out_of_scope",
+    "question": "Hangi sigorta şirketi en ucuzdur?",
+    "expected_articles": [],
+    "should_refuse": true,
+    "answer_must_contain": "Bu bilgi sağlanan belgelerde bulunmamaktadır."
+  },
+  {
+    "id": 17,
+    "category": "clause",
+    "question": "Deprem klozunda muafiyet nasıl uygulanır?",
+    "expected_articles": ["Konut C.11"],
+    "should_refuse": false,
+    "answer_must_contain": "72 saatlik süre içinde meydana gelen zararın belirli bir tutarı aşan kısmı."
+  },
+  {
+    "id": 18,
+    "category": "clause",
+    "question": "Dahili su klozu neleri kapsar?",
+    "expected_articles": ["Konut C.11"],
+    "should_refuse": false,
+    "answer_must_contain": "Su tesisatı/boru patlaması, taşma, sızma, donma kaynaklı zararlar."
+  },
+  {
+    "id": 19,
+    "category": "clause",
+    "question": "Fırtına klozunda rüzgar hızı eşiği nedir?",
+    "expected_articles": ["Konut C.11"],
+    "should_refuse": false,
+    "answer_must_contain": "Saniyede 17,1 metre (7 bofor) üzeri."
+  },
+  {
+    "id": 20,
+    "category": "clause",
+    "question": "Kar ağırlığı klozu neyi teminat altına alır?",
+    "expected_articles": ["Konut C.11"],
+    "should_refuse": false,
+    "answer_must_contain": "Çatıda biriken kar/buz ağırlığı veya kayması/düşmesi kaynaklı zararlar."
+  }
+]

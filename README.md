@@ -1,0 +1,305 @@
+# InsuranceIQ
+
+A domain-aware **Retrieval-Augmented Generation (RAG)** system for the Turkish
+insurance domain. InsuranceIQ answers questions about official Turkish insurance
+*Genel Şartlar* (general conditions) — the documents published by **SEDDK** — and is
+built around one contract: **every answer is grounded only in retrieved official
+text, cites the source article (*Madde*), and the system refuses rather than
+fabricates when the documents don't support an answer.** Anti-hallucination is the
+core value proposition, not a feature bolted on at the end. Answers are produced in
+Turkish; the engineering, configuration, and evaluation are documented in English for
+review.
+
+**Domains covered:** Kasko, Konut/Yangın, Sağlık, Trafik (Zorunlu Mali Sorumluluk),
+Hayat — a corpus of **372 article-aware chunks** across the five document families.
+
+> Informational only — not binding legal or financial advice. The system never
+> presents itself as an agent of an insurer or of SEDDK.
+
+---
+
+## Implementation status (read this first)
+
+This is a portfolio project built under an incremental-delivery rule (see
+`CLAUDE.md`). To stay honest about what runs today:
+
+| Area | Status |
+|---|---|
+| Ingestion → chunking → FAISS index (`pipeline/ingest.py`) | **Implemented** (the `emit_business_rules` stage is a deferred stub) |
+| Retrieval, context building, generation, guardrails (`pipeline/*`) | **Implemented** — working end-to-end via `answer_with_guardrails` |
+| Evaluation pipeline (`pipeline/evaluator.py`) | **Implemented** — results below are real runs |
+| Unit tests (`tests/test_pipeline.py`) | **Implemented** — 54 tests, all offline/mocked |
+| FastAPI `/ask`, Streamlit UI, AI-SDLC test generator | **Scaffolded skeletons** (`/health` works; `/ask`, UI, and `sdlc/test_generator.py` raise `NotImplementedError`) |
+
+The live Q&A path is the **guardrails entrypoint** (`pipeline.guardrails.answer_with_guardrails`),
+exercised directly and by the evaluator. `docker compose up` builds and wires the API
++ UI services, but the `/ask` endpoint body is not yet implemented.
+
+---
+
+## Architecture
+
+```
+INGEST (offline, pipeline/ingest.py)
+  SEDDK PDF
+    └─ PyMuPDF text extraction (reading order, page-aware)
+        └─ conservative cleaning (drop page furniture/running headers;
+           PRESERVE (Değişik:RG-…) legal annotations + Turkish characters)
+            └─ structure-aware chunking (dual scheme, auto-detected per doc):
+                 • lettered  "A.1 / B.3"  → Kasko, Konut/Yangın, Trafik
+                 • "MADDE N"               → Sağlık, Hayat
+               (one article kept whole; size-split only if it exceeds CHUNK_SIZE)
+                └─ Gemini embeddings (single boundary: pipeline/embeddings.py)
+                    └─ FAISS index, L2-normalized + COSINE  → data/faiss_index/
+
+ASK (online, pipeline/guardrails.answer_with_guardrails)
+  question
+   └─ INPUT GUARDRAIL  (length cap, control-char strip, injection heuristic)
+       └─ RETRIEVER (pipeline/retriever.py)
+            embed query → similarity_search_with_relevance_scores (top-k)
+            → drop hits below the relevance threshold
+           └─ CONTEXT BUILDER (pipeline/context_builder.py)
+                group by article → [Kaynak N] blocks, 1:1 with sources, token-budgeted
+               └─ GENERATOR (pipeline/generator.py, Gemini, temp 0.1)
+                    grounded Turkish answer with (Doc Article) citations
+                    — OR the fixed refusal sentence if context is insufficient
+                   └─ OUTPUT GUARDRAIL (pipeline/guardrails.py)
+                        citation normalization → cited-source extraction
+                        → two-signal grounding backstop → mandatory disclaimer
+                       └─ answer + citations
+
+EVALUATE (offline, pipeline/evaluator.py)
+  20-item human ground truth → refusal acc · answer acc · retrieval recall · latency · cost
+```
+
+### Stage notes
+
+- **Ingestion (`pipeline/ingest.py`).** PyMuPDF extracts text in reading order, joined
+  with page-break markers so repeated running headers/footers can be detected and
+  dropped. Cleaning is deliberately conservative: it reflows hard-wrapped prose and
+  removes page furniture, but **preserves** the official inline annotations
+  (`(Değişik:RG-…)`, `(Ek:RG-…)`, `(Mülga:RG-…)`) and every Turkish character as
+  written — a wrong "correction" would silently change legal meaning. Chunking is
+  structure-aware (ADR-1): SEDDK documents use two numbering schemes, auto-detected
+  per document — **lettered** (`A.1`, `B.3`) for Kasko/Konut/Trafik and **`MADDE N`**
+  for Sağlık/Hayat. A new chunk starts only at a top-level article boundary; deeper
+  sub-numbering stays inside its parent article, and each chunk carries
+  `{document, document_type, scheme, article_id, title}` metadata for citations.
+- **Embeddings boundary (`pipeline/embeddings.py`).** The single place an embedding
+  client is constructed (`gemini-embedding-001`), so the provider/model/dimension can
+  be swapped without touching pipeline logic, and the query is always embedded with
+  the same model used at ingest time.
+- **Retriever (`pipeline/retriever.py`).** Embeds the query and runs
+  `similarity_search_with_relevance_scores` (the relevance-score API, **not** raw L2
+  distance), yielding a `[0,1]` cosine score where higher = more relevant. Hits below
+  the configured threshold are pre-filtered out, so an out-of-scope question reaches
+  the generator with thin or empty context.
+- **Context builder (`pipeline/context_builder.py`).** Groups admitted chunks by
+  article and emits one `[Kaynak N]` block per unique article, kept **1:1** with the
+  citation `sources` list (`sources[N-1]` ↔ `[Kaynak N]`). Token-budgeted (~4
+  chars/token estimate against `MAX_CONTEXT_TOKENS`) so context cost stays bounded —
+  deliberate selection, not a raw dump.
+- **Generator (`pipeline/generator.py`).** A single Gemini chat boundary
+  (`gemini-2.5-flash` in the evaluated configuration) at low temperature (0.1). The
+  system prompt hard-codes four rules: use only the `[Kaynak N]` context, cite the
+  source article in parentheses, refuse with the exact fixed sentence
+  (`"Bu bilgi sağlanan belgelerde bulunmamaktadır."`) when context is insufficient,
+  and answer in plain but legally accurate Turkish. Empty retrieval short-circuits to
+  a refusal with **no** LLM call (cost/latency saving).
+- **Guardrails (`pipeline/guardrails.py`).** *Input:* length cap, control-character
+  stripping, and a best-effort prompt-injection heuristic. *Output:* normalize
+  citations to the `(DocType Article)` form, extract only the sources the answer
+  actually cited (not every retrieved chunk), a two-signal grounding backstop, and a
+  mandatory informational disclaimer appended to every grounded answer.
+- **Evaluation (`pipeline/evaluator.py`).** Runs the real pipeline over a 20-item
+  human-authored ground-truth set and scores refusal accuracy, answer accuracy
+  (offline tiered string matcher by default, or an opt-in LLM judge), retrieval recall
+  (both cited and raw/pre-generation), latency (mean/p50/p95), and a call-count cost
+  proxy.
+
+---
+
+## Key design decisions (ADR-style)
+
+**1 — Anti-hallucination is layered defense, not a single similarity cutoff.**
+A loose retrieval threshold admits candidates; the **generator reading the context and
+refusing** is the real guard; and a two-signal output backstop catches what slips
+through. *Why:* in the embedding space, relevant and irrelevant similarity scores
+**overlap** — measured during tuning at roughly relevant `~0.57–0.67` vs irrelevant
+`~0.54–0.56`. No single threshold cleanly separates them, so a strict cutoff would
+either drop good context or admit junk. The threshold is therefore set loose (`0.5` in
+the evaluated configuration), and grounding is enforced where the model can actually
+see the text. The output backstop converts an answer to a refusal **only** when *both*
+signals fire — no resolvable citation **and** low lexical overlap with the retrieved
+context — so a correct-but-uncited answer is kept rather than wrongly refused.
+
+**2 — Cosine similarity over L2-normalized vectors, via the relevance-score API.**
+The FAISS index is built with `normalize_L2=True` + `DistanceStrategy.COSINE`, and
+retrieval uses `similarity_search_with_relevance_scores`. *Why:* this makes scores read
+"higher = more similar," so the threshold is intuitive and direction (meaning) drives
+ranking rather than vector magnitude. The raw-distance API would invert the comparison
+and silently break the refusal contract.
+
+**3 — Article-based context numbering so `[Kaynak N]` ↔ sources are 1:1.**
+The context builder emits one numbered block per *unique article* and aligns it to one
+`sources` entry. *Why:* an earlier per-chunk numbering scheme drifted from the
+deduplicated source list and produced unresolvable `(Kaynak N)` citations in live
+answers. Article-based numbering fixed that citation-misalignment defect.
+
+**4 — Pinned model/dimension choices for reproducibility — with one honest caveat.**
+Generation runs on `gemini-2.5-flash`; embeddings on `gemini-embedding-001`. The
+*intended* embedding dimension is **768** (Matryoshka/MRL truncation, for a compact
+index), but the pinned `langchain-google-genai==2.0.4` does not expose
+`output_dimensionality`. Rather than silently believe it truncated, the embeddings
+boundary probes the client's fields and, finding the parameter unsupported, logs a
+warning and falls back to the model default. **The system therefore runs at the
+3072-dim default today.** This is documented, not hidden; enabling 768-dim requires a
+`langchain-google-genai` major-version upgrade (a separate dependency-resolution task).
+
+**5 — Human-authored ground truth + LLM judge, with the judge hand-checked.**
+Evaluation defaults to a deterministic, offline tiered string matcher, but the
+preferred scoring is the opt-in LLM judge (`--llm-judge`) checking semantic entailment.
+*Why:* the string matcher **under-counted** correct Turkish answers (valid paraphrase
+like *"iki yılda"* vs *"2 yıl."*, or *"kapsanmaz"* vs *"teminat dışıdır"* scored as
+misses), depressing answer accuracy to an artificially low `~0.25`. Switching to
+semantic judging — cross-checked by hand against the per-item transcripts — moved
+answer accuracy to `~0.94`, reflecting the answers' true quality.
+
+---
+
+## Evaluation results
+
+Latest run (`gemini-2.5-flash`, `--llm-judge`, threshold `0.5`, 20 items):
+
+| Metric | Value |
+|---|---|
+| Refusal accuracy | **1.00** |
+| Answer accuracy | **0.94** (0.9375) |
+| Retrieval recall — cited | 0.69 (0.6875) |
+| Retrieval recall — raw (pre-generation) | 0.75 |
+| Latency — mean / p50 / p95 (s) | 3.29 / 2.73 / 5.05 |
+
+Per category (n = 4 each):
+
+| Category | Refusal | Answer | Recall (cited) | Recall (raw) | Latency mean (s) |
+|---|---|---|---|---|---|
+| factual | 1.00 | 1.00 | 1.00 | 1.00 | 2.53 |
+| multi_doc | 1.00 | 0.75 | 0.25 | 0.25 | 3.38 |
+| conditional | 1.00 | 1.00 | 0.50 | 0.75 | 3.17 |
+| out_of_scope | 1.00 | n/a | n/a | n/a | 1.83 |
+| clause | 1.00 | 1.00 | 1.00 | 1.00 | 5.53 |
+
+**Interpretation.** Refusal accuracy and answer accuracy are the headline numbers and
+both are strong: the system never answered an out-of-scope question, and ~94% of
+answerable items conveyed the expected fact. Retrieval recall (cited) reads lower
+mainly because the metric is **strict** — each ground-truth item lists a single
+"expected" article, but the model frequently cites a *different yet valid* article that
+also supports the answer. For example, for "does traffic insurance cover moral
+damages?" the expected label is `Trafik A.5` while the model correctly answered and
+cited `Trafik A.6` (the exclusions article); the answer is right, but recall scores it
+a miss. So cited-recall understates true retrieval quality. The `multi_doc` category is
+the genuinely harder case, where the expected article and the model's grounding diverge
+most (e.g. earthquake/flood questions that resolve to the Konut clause article — see
+Limitations).
+
+Reports are written to `evaluation/results/eval_<timestamp>.json` (gitignored) with
+full per-item transcripts, the config used, and a cost proxy.
+
+---
+
+## Known limitations
+
+Stated plainly — these are real and measured.
+
+- **Clause-level citation granularity is coarse.** The Konut clauses
+  (Deprem / Dahili Su / Fırtına / Kar Ağırlığı) are **not separately numbered in the
+  source PDF**; they all live under article `C.11`. So clause questions retrieve and
+  cite the correct document and region, but collapse to a single `Konut C.11` label
+  rather than a distinct clause identifier. Measured effect: the *answers* remain
+  correct (clause category answer accuracy 1.00), but clause-question latency is the
+  highest of any category (mean ~5.5s) and the citation is less specific than ideal.
+  **Deferred fix:** detect clause headers during ingestion and assign them distinct
+  `article_id`s — this requires an index rebuild.
+- **Embeddings run at 3072 dims, not the intended 768.** Due to the
+  `langchain-google-genai==2.0.4` constraint described in design decision 4. Functional,
+  but the index is larger than the design target.
+- **The retrieval-recall metric is strict.** One expected article per question; a valid
+  alternative citation scores as a miss, so the reported recall is a lower bound on real
+  quality (see Interpretation above).
+- **The injection heuristic is best-effort, not a security guarantee.** It catches
+  obvious "ignore your instructions / reveal your system prompt" phrases (Turkish and
+  English) before they reach the model. The real defense is the grounded prompt plus the
+  grounding backstop, not this list.
+- **The ground-truth set is small (20 items).** Enough to be indicative and to catch
+  regressions, but not statistically robust.
+
+---
+
+## How to run
+
+Prerequisites: Python 3.11+, a Gemini API key, and the SEDDK PDFs placed in
+`data/raw_pdfs/` (gitignored; PDFs are the source of truth, the index is a build
+artifact).
+
+```bash
+# 1. Environment
+python -m venv .venv
+source .venv/Scripts/activate      # Windows (Git Bash);  .venv/bin/activate on macOS/Linux
+pip install -r requirements.txt
+
+# 2. Secrets — copy the template and fill in real values (NEVER commit .env)
+cp .env.example .env
+#   set in .env:
+#     GEMINI_API_KEY=...                       (required)
+#     GEMINI_GENERATION_MODEL=models/gemini-2.5-flash
+#     GEMINI_EMBEDDING_MODEL=models/gemini-embedding-001
+
+# 3. Build the FAISS index from the PDFs (makes real embedding calls; idempotent)
+python -m pipeline.ingest --rebuild
+#   offline dry run — chunking preview only, no API calls:
+python -m pipeline.ingest --preview
+
+# 4. Ask a question (grounded answer + citations, via the guardrails path)
+#    programmatic entrypoint:
+python -c "from pipeline.guardrails import answer_with_guardrails as a; r=a('Kasko sigortasında zaman aşımı süresi kaç yıldır?'); print(r.answer); print(r.sources)"
+#    quick generator smoke test (CLI):
+python -m pipeline.generator "Kasko sigortasında zaman aşımı süresi kaç yıldır?"
+
+# 5. Run the unit tests (offline, all Gemini calls mocked — no key needed)
+pytest
+
+# 6. Run the evaluation over the ground-truth set (makes live calls; use --limit N for a smoke test)
+python -m pipeline.evaluator --llm-judge
+```
+
+`docker compose up` builds the shared image and starts the API (`:8000`) and Streamlit
+UI (`:8501`) services; note the `/ask` endpoint and UI bodies are still scaffolds (see
+Implementation status). Configuration tunables (chunk size, top-k, similarity
+threshold, model names, token budget) live in one place: `pipeline/config.py`, each
+overridable via `.env`.
+
+---
+
+## Tech stack
+
+| Layer | Choice |
+|---|---|
+| Language | Python 3.11+ (type hints on public functions) |
+| RAG framework | LangChain 0.3.7 (+ `langchain-community`, `langchain-google-genai` 2.0.4) |
+| Vector store | FAISS (`faiss-cpu` 1.9.0), local, L2-normalized + cosine |
+| Embeddings | Gemini `gemini-embedding-001` (single provider boundary) |
+| Generation | Gemini `gemini-2.5-flash` (single provider boundary, temp 0.1) |
+| PDF parsing | PyMuPDF (`fitz`) 1.24.13 |
+| API / UI | FastAPI 0.115.4 / Streamlit 1.39.0 *(skeletons)* |
+| Runtime | Docker + Docker Compose |
+| Tests | Pytest 8.3.3 + pytest-mock |
+| Config | python-dotenv, Pydantic v2 |
+
+**Testing.** All **54 unit tests** are offline and mocked — every Gemini call is
+stubbed, so `pytest` passes from a fresh checkout with **no network and no API key**.
+The tests cover the deterministic, pure surfaces: structure-aware chunking (article
+boundaries preserved, dual-scheme detection), retriever output shape/metadata, context
+builder formatting + token budget + `[Kaynak N]` alignment, guardrail input/output
+logic and the grounding backstop, and the evaluator's pure scoring helpers. The
+evaluation pipeline is an offline driver script, not a unit test, and does make live
+calls when run.
