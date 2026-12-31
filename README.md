@@ -30,7 +30,7 @@ This is a portfolio project built under an incremental-delivery rule (see
 | Evaluation pipeline (`pipeline/evaluator.py`) | **Implemented** — results below are real runs |
 | FastAPI (`api/main.py`) and Streamlit UI (`ui/app.py`) | **Implemented** — `/ask`, `/health`, and a Q&A page with citations |
 | Unit tests (`tests/`) | **Implemented** — 107 tests, all offline/mocked |
-| Docker setup (`Dockerfile`, `docker-compose.yml`) | **Written, not yet verified** — API and UI are tested outside containers |
+| Docker setup (`Dockerfile`, `docker-compose.yml`) | **Implemented** — `docker compose up` verified with a prebuilt index: a cited answer and an out-of-scope refusal, through both the API and the UI |
 | AI-SDLC test generator (`sdlc/test_generator.py`) | **Scaffolded skeleton** (raises `NotImplementedError`) |
 
 The live Q&A path is the **guardrails entrypoint** (`pipeline.guardrails.answer_with_guardrails`).
