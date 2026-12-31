@@ -47,9 +47,10 @@ _GENERATION_TEMPERATURE = 0.1
 # a name we cannot verify exists.
 _POSSIBLY_RETIRED_PREFIXES = ("gemini-1.0", "gemini-1.5", "gemini-pro")
 
-# The grounded system prompt (Turkish). It hard-codes the four non-negotiable rules:
-# grounding-only, mandatory citation by article, refusal-over-fabrication, and a
-# plain-but-accurate Turkish answer. Kept as a module constant so tests and reviewers
+# The grounded system prompt (Turkish). It hard-codes the non-negotiable rules:
+# grounding-only, mandatory citation by article, answering from any relevant provision,
+# refusal-over-fabrication, and a plain-but-accurate Turkish answer. Rule 3 exists because
+# smaller models otherwise refuse whenever the wording differs or coverage is conditional. Kept as a module constant so tests and reviewers
 # can inspect the exact contract sent to the model.
 SYSTEM_PROMPT = (
     "Sen, Türk sigortacılık mevzuatına ilişkin resmi Genel Şartlar belgelerine "
@@ -61,10 +62,16 @@ SYSTEM_PROMPT = (
     "madde etiketiyle ve PARANTEZ içinde belirt (örneğin \"(Kasko A.1)\"). "
     "\"Kaynak N\" gibi numara yazmak yerine her zaman bu parantezli madde biçimini "
     "kullan.\n"
-    "3. Sağlanan bağlam soruyu yanıtlamak için yeterli bilgi içermiyorsa, SADECE "
+    "3. Bağlamda soruyla ilgili bir hüküm varsa yanıtı o hükme dayandır. Soru gündelik "
+    "dille sorulmuş, hüküm ise farklı sözcüklerle yazılmış olabilir. Teminat bir koşula "
+    "bağlıysa (örneğin ek sözleşme veya kloz) koşulu belirt. Soru birden çok sigortayı "
+    "karşılaştırıyorsa her birine ilişkin hükmü ayrı ayrı açıkla.\n"
+    "4. Bağlamda soruyu yanıtlayan hiçbir hüküm yoksa, SADECE "
     f"şu cümleyle yanıt ver: \"{REFUSAL_MESSAGE}\" ve başka hiçbir şey yazma. "
     "Tahmin etme, genel bilgiye başvurma.\n"
-    "4. Yanıtını Türkçe, kısa ve bir poliçe sahibinin anlayabileceği sade bir dille "
+    "5. Önce soruyu tam bir cümleyle doğrudan yanıtla (evet/hayır sorularında açıkça "
+    "\"Evet\" veya \"Hayır\" de), kaynağı cümlenin sonuna ekle. Yalnızca kaynak yazma.\n"
+    "6. Yanıtını Türkçe, kısa ve bir poliçe sahibinin anlayabileceği sade bir dille "
     "ver; ancak hukuki doğruluğu koru.\n"
 )
 
@@ -152,6 +159,19 @@ def build_prompt(question: str, bundle: ContextBundle) -> list[BaseMessage]:
     return [SystemMessage(content=SYSTEM_PROMPT), HumanMessage(content=human)]
 
 
+def message_text(message: BaseMessage) -> str:
+    """Return a model reply as plain text.
+
+    Newer Gemini models sometimes split one reply into a list of parts instead of a
+    single string, so ``message.content`` cannot be used as text directly.
+    """
+    content = message.content
+    if isinstance(content, str):
+        return content.strip()
+    parts = [p if isinstance(p, str) else p.get("text", "") for p in content or []]
+    return "".join(parts).strip()
+
+
 def _is_refusal(answer_text: str) -> bool:
     """Return True if the model's answer is (essentially) the configured refusal.
 
@@ -213,7 +233,7 @@ def answer_with_context(
 
     model = get_generation_model()
     response = model.invoke(build_prompt(question, bundle))
-    answer_text = (getattr(response, "content", "") or "").strip()
+    answer_text = message_text(response)
 
     refused = _is_refusal(answer_text)
     sources = [] if refused else bundle.sources

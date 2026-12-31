@@ -69,13 +69,18 @@ GEMINI_EMBEDDING_MODEL: str = _get_str(
 # so nothing downstream hardcodes it.
 EMBEDDING_DIMENSIONS: int = _get_int("EMBEDDING_DIMENSIONS", 768)
 
-# models/gemini-2.5-flash: fast + low-cost generation with a generous free tier and
-# ample context window for grounded prompts. This is the working default — the older
-# gemini-1.5-flash has been RETIRED and now 404s on generateContent, so a fresh clone
-# without a .env override must NOT fall back to it (CLAUDE.md Section 11). Swap to a
-# "pro" model via the env var if quality demands.
+# Ingestion embeds at most this many chunks per minute. The Gemini free tier allows 100
+# texts per minute; 90 leaves room for a few queries running alongside. Raise it on a
+# paid tier to make ingestion faster.
+EMBEDDING_TEXTS_PER_MINUTE: int = _get_int("EMBEDDING_TEXTS_PER_MINUTE", 90)
+
+# models/gemini-3.5-flash-lite: fast, low-cost generation, and the replacement the
+# Gemini API itself names for gemini-2.5-flash, which now 404s for new API keys
+# ("no longer available to new users"). A fresh clone without a .env override must
+# therefore NOT fall back to 2.5-flash (or the retired 1.5-flash) (CLAUDE.md
+# Section 11). Swap to a larger model via the env var if quality demands.
 GEMINI_GENERATION_MODEL: str = _get_str(
-    "GEMINI_GENERATION_MODEL", "models/gemini-2.5-flash"
+    "GEMINI_GENERATION_MODEL", "models/gemini-3.5-flash-lite"
 )
 
 # --- Chunking (ADR-1: structure-aware) ---------------------------------------
@@ -88,27 +93,24 @@ CHUNK_SIZE: int = _get_int("CHUNK_SIZE", 1000)
 CHUNK_OVERLAP: int = _get_int("CHUNK_OVERLAP", 150)
 
 # --- Retrieval ---------------------------------------------------------------
-# top_k=5: enough context to answer multi-part questions while staying within a
-# tight token budget and limiting irrelevant noise.
-RETRIEVAL_TOP_K: int = _get_int("RETRIEVAL_TOP_K", 5)
+# top_k=8: the smallest value at which every article expected by the evaluation set reached
+# the context (recall 0.91 at 5, 1.00 at 8). It averages ~1300 context tokens and never
+# exceeds MAX_CONTEXT_TOKENS, even for comparisons, which use top_k per domain.
+RETRIEVAL_TOP_K: int = _get_int("RETRIEVAL_TOP_K", 8)
 
-# FAISS index is built with cosine similarity (vectors normalized). This makes the
-# score "higher = more similar" so SIMILARITY_THRESHOLD reads naturally. LangChain
-# default would be L2 (lower = more similar), which would invert the threshold
-# logic — do NOT use L2.
-DISTANCE_STRATEGY: str = _get_str("DISTANCE_STRATEGY", "COSINE")
+# At most this many chunks from one article (or clause), so that a long one cannot fill
+# all the slots. 3 still keeps the neighbouring parts of a split article together.
+MAX_CHUNKS_PER_ARTICLE: int = _get_int("MAX_CHUNKS_PER_ARTICLE", 3)
 
-# Cosine-similarity floor for "relevant" chunks. Below this the system refuses
-# rather than fabricates (ADR-3). Interpreted against the [0,1] relevance score
-# returned by `similarity_search_with_relevance_scores` (higher = more relevant), NOT
-# the raw distance from `similarity_search_with_score`.
-# Default 0.50: at the live 3072-dim embedding scale, measured relevance scores cluster
-# tightly — relevant chunks ~0.57–0.67, irrelevant ~0.54–0.56 — so a strict 0.75 floor
-# filtered out EVERY chunk and broke a fresh clone (CLAUDE.md Section 11). The overlap
-# between the two bands means a single similarity cutoff cannot cleanly separate them;
-# 0.50 admits relevant context (the generator's grounded refusal is the real guard,
-# ADR-3) without letting through the clearly-unrelated band. Tune against the eval set.
-SIMILARITY_THRESHOLD: float = _get_float("SIMILARITY_THRESHOLD", 0.50)
+# Cosine-similarity floor for "relevant" chunks (higher = more similar). Below this the
+# system refuses rather than fabricates (ADR-3).
+# Measured on the 20 evaluation questions plus 6 extra ones: every article needed for an
+# answer scored >= 0.668, while off-topic questions peaked at 0.60-0.69. The bands
+# overlap, so no cutoff separates them cleanly. 0.65 keeps all the needed context and
+# still rejects clearly unrelated questions without an LLM call; for the rest, the
+# generator's grounded refusal is the real guard. Re-measure if the embedding model or
+# the chunking changes.
+SIMILARITY_THRESHOLD: float = _get_float("SIMILARITY_THRESHOLD", 0.65)
 
 # --- Output guardrails -------------------------------------------------------
 # Minimum lexical-overlap fraction between an answer and the retrieved context for
@@ -135,5 +137,6 @@ MAX_CONTEXT_TOKENS: int = _get_int("MAX_CONTEXT_TOKENS", 4000)
 # --- API serving -------------------------------------------------------------
 API_HOST: str = _get_str("API_HOST", "0.0.0.0")
 API_PORT: int = _get_int("API_PORT", 8000)
-# Base URL the UI uses to reach the API (Docker service name by default).
-API_BASE_URL: str = _get_str("API_BASE_URL", "http://api:8000")
+# Base URL the UI uses to reach the API. Defaults to a local run; docker-compose.yml
+# overrides it with the compose service name.
+API_BASE_URL: str = _get_str("API_BASE_URL", "http://localhost:8000")

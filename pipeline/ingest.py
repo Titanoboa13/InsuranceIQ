@@ -33,12 +33,12 @@ from __future__ import annotations
 import argparse
 import logging
 import re
+import time
 from collections import Counter
 from pathlib import Path
 
 import fitz  # PyMuPDF — fast, layout-aware text extraction for multi-column legal PDFs.
 from langchain_community.vectorstores import FAISS
-from langchain_community.vectorstores.utils import DistanceStrategy
 from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
 
@@ -50,6 +50,7 @@ except ImportError:  # pragma: no cover - import-path compatibility shim
 from pipeline import config
 from pipeline.config import FAISS_INDEX_PATH
 from pipeline.embeddings import get_embeddings
+from pipeline.vector_store import build_store
 
 logger = logging.getLogger(__name__)
 
@@ -62,7 +63,16 @@ _UPPER = "A-ZÇĞİÖŞÜ"
 # Lettered article marker at line start: letter + dotted number group, optional
 # trailing dot — e.g. "A.1.", "A.6", "B.3.", "B.3.3.2.1". The first capture is the
 # section letter, the second the (possibly nested) number path.
-_LETTERED_ARTICLE_RE = re.compile(rf"^([{_UPPER}])\.(\d+(?:\.\d+)*)\.?")
+#
+# Two typos in the official PDFs are tolerated, because missing a header silently merges
+# the article into its neighbour and makes it uncitable:
+#   * "A.l-", "B.l."  — a lowercase L typed for the digit 1. Only accepted when a
+#     separator follows, so ordinary words are never mistaken for a header.
+#   * "C. 7-"         — a space before the number. Only accepted when a dash follows, so
+#     prose such as "A. 2918 sayılı Kanun" is not.
+_LETTERED_ARTICLE_RE = re.compile(
+    rf"^([{_UPPER}])\.(?:(\d+(?:\.\d+)*|l(?=\s*[-–—.]))|\s(\d{{1,2}})(?=\s*[-–—]))\.?"
+)
 
 # Lettered TOP section header: a lone capital letter, a separator, then an
 # UPPERCASE-started title — e.g. "A - Sigortanın Kapsamı", "B. Hasar ve Tazminat".
@@ -73,6 +83,13 @@ _SECTION_RE = re.compile(rf"^([{_UPPER}])\s*[-–—.]\s+([{_UPPER}].*)$")
 # MADDE article marker: "MADDE 1 – ..." / "Madde 2- ...". The negative lookahead
 # avoids matching in-text references such as "Madde 5'e göre".
 _MADDE_RE = re.compile(rf"^(MADDE|Madde)\s+(\d+)(?![\d’'])\s*[-–—.]?\s*(.*)$")
+
+# Clause heading on a line of its own, e.g. "Dahili Su Klozu". The fire policy prints all
+# its optional clauses, unnumbered, under article C.11. The last one is a clause as well
+# but its heading lacks the word, so it is listed by name.
+_CLAUSE_RE = re.compile(
+    rf"^(?:[{_UPPER}][\w ,]{{2,60}} Klozu|Yangın Ve İnfilak Mali Sorumluluğu)$"
+)
 
 # Page furniture: standalone page numbers ("12", "- 12 -", "3/15", "Sayfa 4").
 _PAGE_NUM_RE = re.compile(
@@ -96,8 +113,19 @@ _TYPE_KEYWORDS: list[tuple[str, str]] = [
 ]
 
 
+def _top_article_id(match: re.Match[str]) -> str:
+    """Return the top-level article id ("A.1") for a lettered header match.
+
+    The "l" typo is normalised to "1" in the id only; the chunk text keeps the official
+    wording exactly as printed.
+    """
+    number = match.group(2) or match.group(3)
+    top = "1" if number == "l" else number.split(".")[0]
+    return f"{match.group(1)}.{top}"
+
+
 def _is_boundary_line(line: str) -> bool:
-    """Return True when a line starts a structural unit (section / article / MADDE).
+    """Return True when a line starts a structural unit (section / article / clause).
 
     Used by the paragraph reflow so structural headers are never glued onto the
     body text around them, and by nothing that mutates the line — it is a pure
@@ -107,6 +135,7 @@ def _is_boundary_line(line: str) -> bool:
         _LETTERED_ARTICLE_RE.match(line)
         or _SECTION_RE.match(line)
         or _MADDE_RE.match(line)
+        or _CLAUSE_RE.match(line)
     )
 
 
@@ -298,6 +327,7 @@ def _emit_documents(
     body: list[str],
     document_name: str,
     document_type: str,
+    clause: str | None = None,
 ) -> list[Document]:
     """Turn one assembled article (lead-in + header + body) into one or more Documents.
 
@@ -323,6 +353,9 @@ def _emit_documents(
         body: Body/sub-article lines following the header.
         document_name: Source name for metadata.
         document_type: Domain label for metadata.
+        clause: Clause name when this unit is a clause of the article. It is repeated at
+            the top of every later slice; otherwise a slice listing what is covered does
+            not say which clause it belongs to, and the generator cannot use it.
 
     Returns:
         One Document if the article fits ``CHUNK_SIZE``, else N part-indexed Documents.
@@ -334,6 +367,8 @@ def _emit_documents(
         "article_id": article_id,
         "title": title,
     }
+    if clause:
+        base_meta["clause"] = clause
 
     full_text = "\n".join([*lead, header, *body]).strip()
     if len(full_text) <= config.CHUNK_SIZE:
@@ -345,16 +380,39 @@ def _emit_documents(
     rest = body[1:]
     split_input = front if not rest else front + "\n" + "\n".join(rest)
 
+    slice_heading = f"{clause} (devamı)\n" if clause else ""
     splitter = RecursiveCharacterTextSplitter(
-        chunk_size=config.CHUNK_SIZE,
+        chunk_size=config.CHUNK_SIZE - len(slice_heading),
         chunk_overlap=config.CHUNK_OVERLAP,
     )
     docs: list[Document] = []
     for part_index, part in enumerate(splitter.split_text(split_input), start=1):
         meta = dict(base_meta)
         meta["part"] = part_index  # marks this as one slice of a split article
-        docs.append(Document(page_content=part, metadata=meta))
+        content = part if part_index == 1 else slice_heading + part
+        docs.append(Document(page_content=content, metadata=meta))
     return docs
+
+
+def _split_clauses(body: list[str]) -> tuple[list[str], list[tuple[str, list[str]]]]:
+    """Separate an article's own text from the clauses printed inside it.
+
+    Args:
+        body: The article's lines.
+
+    Returns:
+        ``(own_lines, [(clause_name, clause_lines), ...])``; no clauses for most articles.
+    """
+    own: list[str] = []
+    clauses: list[tuple[str, list[str]]] = []
+    for line in body:
+        if _CLAUSE_RE.match(line):
+            clauses.append((line, []))
+        elif clauses:
+            clauses[-1][1].append(line)
+        else:
+            own.append(line)
+    return own, clauses
 
 
 def chunk_by_articles(text: str, document_name: str, document_type: str) -> list[Document]:
@@ -380,7 +438,9 @@ def chunk_by_articles(text: str, document_name: str, document_type: str) -> list
 
     Returns:
         Ordered list of ``Document`` with metadata
-        ``{document, document_type, scheme, article_id, title[, part]}``.
+        ``{document, document_type, scheme, article_id, title[, clause][, part]}``.
+        A clause is chunked on its own but keeps the article's id, because the official
+        text gives clauses no number to cite.
     """
     scheme = detect_scheme(text)
     articles: list[dict[str, object]] = []
@@ -410,7 +470,7 @@ def chunk_by_articles(text: str, document_name: str, document_type: str) -> list
         else:
             article = _LETTERED_ARTICLE_RE.match(s)
             if article:
-                top_id = f"{article.group(1)}.{article.group(2).split('.')[0]}"
+                top_id = _top_article_id(article)
                 if top_id != current_top:
                     title = s[article.end():].lstrip(" .-–—:)\t").strip()
                     open_article(top_id, title, s)
@@ -439,18 +499,23 @@ def chunk_by_articles(text: str, document_name: str, document_type: str) -> list
 
     results: list[Document] = []
     for art in articles:
-        results.extend(
-            _emit_documents(
-                art["id"],  # type: ignore[index]
-                art["title"],  # type: ignore[index]
-                scheme,
-                art["lead"],  # type: ignore[index]
-                art["header"],  # type: ignore[index]
-                art["body"],  # type: ignore[index]
-                document_name,
-                document_type,
+        own_body, clauses = _split_clauses(art["body"])  # type: ignore[arg-type]
+        units = [(art["lead"], art["header"], own_body, None)]
+        units += [([], name, lines, name) for name, lines in clauses]
+        for lead, header, body, clause in units:
+            results.extend(
+                _emit_documents(
+                    art["id"],  # type: ignore[arg-type]
+                    art["title"],  # type: ignore[arg-type]
+                    scheme,
+                    lead,  # type: ignore[arg-type]
+                    header,  # type: ignore[arg-type]
+                    body,
+                    document_name,
+                    document_type,
+                    clause,
+                )
             )
-        )
     return results
 
 
@@ -503,17 +568,20 @@ def build_chunks_from_pdfs(raw_pdfs_path: Path = config.RAW_PDFS_PATH) -> list[D
 # embedding calls (through the single provider boundary in pipeline.embeddings).
 
 
+# Provider quotas are counted per minute.
+_RATE_LIMIT_WINDOW_SECONDS = 60
+
+
 def build_faiss_index(
     documents: list[Document], embeddings: Embeddings | None = None
 ) -> FAISS:
     """Embed ``documents`` and build an in-memory FAISS vector store (ADR-1 metadata kept).
 
-    Cosine similarity is enforced two ways that must agree: ``normalize_L2=True``
-    L2-normalises every vector, and ``distance_strategy=COSINE`` makes the store use
-    an inner-product index — inner product over unit vectors *is* cosine similarity.
-    This also makes scores read "higher = more similar" (see ``DISTANCE_STRATEGY`` in
-    config) and neutralises any magnitude differences introduced by MRL-truncated
-    768-dim vectors, so similarity reflects direction (meaning), not length.
+    The metric (cosine) is defined in :mod:`pipeline.vector_store`, which the retriever
+    also uses, so the index is always searched the way it was built.
+
+    Embedding is paced to ``EMBEDDING_TEXTS_PER_MINUTE``: the whole corpus exceeds the
+    free tier's per-minute quota, so sending it at once fails with HTTP 429.
 
     Each ``Document``'s metadata
     (``{document, document_type, scheme, article_id, title[, part]}``) is carried
@@ -531,12 +599,17 @@ def build_faiss_index(
     if embeddings is None:
         embeddings = get_embeddings()
 
-    index = FAISS.from_documents(
-        documents,
-        embeddings,
-        distance_strategy=DistanceStrategy.COSINE,
-        normalize_L2=True,
-    )
+    batch_size = config.EMBEDDING_TEXTS_PER_MINUTE
+    index = build_store(documents[:batch_size], embeddings)
+    for start in range(batch_size, len(documents), batch_size):
+        logger.info(
+            "Embedded %d/%d chunks; pausing %ds for the provider's rate limit.",
+            start,
+            len(documents),
+            _RATE_LIMIT_WINDOW_SECONDS,
+        )
+        time.sleep(_RATE_LIMIT_WINDOW_SECONDS)
+        index.add_documents(documents[start : start + batch_size])
     logger.info("Built FAISS index with %d vectors.", index.index.ntotal)
     return index
 

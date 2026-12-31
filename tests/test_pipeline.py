@@ -4,9 +4,6 @@ All Gemini calls MUST be mocked here — tests run with no network and no API ke
 Coverage targets (Section 9): structure-aware chunking (article boundaries
 preserved), retriever output shape/metadata, context-builder formatting + token
 budget, and guardrail refusal logic. Tests must be deterministic.
-
-NOTE: This is a skeleton — test bodies are TODO. Each test is `skip`-marked so the
-suite collects and passes cleanly from a fresh checkout until logic is implemented.
 """
 
 from __future__ import annotations
@@ -226,7 +223,7 @@ class _CountingFakeEmbeddings(_FakeEmbeddings):
         return super().embed_query(text)
 
 
-# Synthetic Kasko chunks reused across retriever tests — same COSINE/normalize_L2 path
+# Synthetic Kasko chunks reused across retriever tests — same cosine path
 # the real index uses (build_faiss_index), but driven by deterministic fake vectors so
 # the whole test is offline (CLAUDE.md Section 9; ADR-4).
 _RETRIEVER_DOCS = [

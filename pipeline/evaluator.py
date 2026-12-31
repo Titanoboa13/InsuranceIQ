@@ -46,9 +46,11 @@ from pipeline.generator import (  # noqa: F401 (REFUSAL_MESSAGE re-exported by c
     GeneratedAnswer,
     REFUSAL_MESSAGE,
     get_generation_model,
+    message_text,
 )
 from pipeline.guardrails import answer_with_guardrails, check_input
 from pipeline.retriever import retrieve
+from pipeline.text_utils import turkish_fold
 
 logger = logging.getLogger(__name__)
 
@@ -78,23 +80,6 @@ STOPWORDS: frozenset[str] = frozenset(
     {"ve", "ile", "bir", "bu", "icin", "olan", "da", "de", "ya", "veya", "ile", "mi"}
 )
 
-# Turkish case/diacritic fold. The hard case is the dotted/dotless i: Python's ``casefold``
-# turns "İ" into "i̇" (i + combining dot) and leaves "ı" as "ı", so İ/ı/I/i would NOT
-# compare equal. We instead map every i-variant — and the other Turkish-specific letters —
-# to a single ASCII form, applied to the ORIGINAL text BEFORE ``str.lower`` (lowering "İ"
-# first would reintroduce the combining-dot problem). This makes "İSTANBUL" == "istanbul"
-# and "YIL" == "yıl".
-_TURKISH_FOLD = str.maketrans(
-    {
-        "İ": "i", "I": "i", "ı": "i", "i": "i",
-        "Ş": "s", "ş": "s",
-        "Ğ": "g", "ğ": "g",
-        "Ü": "u", "ü": "u",
-        "Ö": "o", "ö": "o",
-        "Ç": "c", "ç": "c",
-    }
-)
-
 _WS_RE = re.compile(r"\s+")
 # Anything that is neither a word char nor whitespace -> treated as a separator, so
 # "2 yıl." and "(Kasko C.10)" normalise without trailing punctuation noise.
@@ -102,16 +87,6 @@ _PUNCT_RE = re.compile(r"[^\w\s]")
 
 
 # --- Pure scoring helpers (offline, unit-tested) -----------------------------
-
-
-def turkish_fold(text: str) -> str:
-    """Case- and diacritic-fold Turkish text to a stable ASCII form (İ/ı/I/i unified).
-
-    Why not ``str.casefold``: it does not unify the Turkish dotted/dotless i family, so
-    the obvious equalities ("İSTANBUL" == "istanbul", "YIL" == "yıl") would fail. We fold
-    via an explicit table first, then lower the remaining ASCII letters.
-    """
-    return text.translate(_TURKISH_FOLD).lower()
 
 
 def normalize_text(text: str) -> str:
@@ -246,7 +221,7 @@ def _judge_with_tier(answer: str, must_contain: str) -> tuple[bool, str]:
                 HumanMessage(content=_judge_human_prompt(answer, must_contain)),
             ]
         )
-        verdict_raw = (getattr(response, "content", "") or "").strip()
+        verdict_raw = message_text(response)
         verdict = turkish_fold(verdict_raw)
         if verdict == "evet":
             return True, "llm_judge"

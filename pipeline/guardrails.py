@@ -23,10 +23,12 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass
+from functools import partial
 
 from pipeline import config
 from pipeline.context_builder import ContextBundle
 from pipeline.generator import GeneratedAnswer, REFUSAL_MESSAGE
+from pipeline.text_utils import turkish_fold
 
 logger = logging.getLogger(__name__)
 
@@ -60,26 +62,23 @@ INJECTION_PATTERNS: tuple[str, ...] = (
 # "[Kaynak 3]" (case-insensitive, tolerant of surrounding brackets/parentheses).
 _LABEL_REF_RE = re.compile(r"[\(\[]?\s*kaynak\s*(\d+)\s*[\)\]]?", re.IGNORECASE)
 
+# Parenthesised groups are the only place the model is asked to put citations.
+_PAREN_GROUP_RE = re.compile(r"\s*\(([^()]*)\)")
+# Separators between citations sharing one pair of parentheses.
+_CITATION_SEPARATOR_RE = re.compile(r"\s*[,;]\s*|\s+ve\s+")
+# One citation, matched on folded text: a known document type, then an article number at
+# any depth ("kasko a.5.2", "saglik madde 3"), optionally with its title. Group 2 stops at the top-level article,
+# because that is the unit sources are recorded at.
+_CITATION_RE = re.compile(
+    r"(kasko|konut|saglik|trafik|hayat)\s+([a-z]\.\d+|madde\s+\d+)(?:\.\d+)*\.?"
+    r"(?:\s*[—–-].*)?"
+)
+
 # Control characters to strip from user input (everything below space except none we
 # keep); newlines/tabs are collapsed by the whitespace pass below.
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
 _WHITESPACE_RE = re.compile(r"\s+")
 
-# Turkish case/diacritic fold for the grounding-overlap heuristic. The hard case is the
-# dotted/dotless i: ``str.casefold`` turns "İ" into "i̇" (i + combining dot) and leaves
-# "ı" as "ı", so the i-family would not compare equal. We map every i-variant — and the
-# other Turkish-specific letters — to a single ASCII form, applied BEFORE ``str.lower``
-# (lowering "İ" first would reintroduce the combining-dot problem).
-_TURKISH_FOLD = str.maketrans(
-    {
-        "İ": "i", "I": "i", "ı": "i", "i": "i",
-        "Ş": "s", "ş": "s",
-        "Ğ": "g", "ğ": "g",
-        "Ü": "u", "ü": "u",
-        "Ö": "o", "ö": "o",
-        "Ç": "c", "ç": "c",
-    }
-)
 # Anything that is neither a word char nor whitespace is a separator for overlap
 # tokenisation (so "(Konut A.1)." and "konut a 1" tokenise alike).
 _PUNCT_RE = re.compile(r"[^\w\s]")
@@ -99,8 +98,7 @@ def _fold_for_overlap(text: str) -> str:
     ignores case, Turkish diacritics, and punctuation — differences that never change
     whether an answer is supported by the context.
     """
-    folded = text.translate(_TURKISH_FOLD).lower()
-    no_punct = _PUNCT_RE.sub(" ", folded)
+    no_punct = _PUNCT_RE.sub(" ", turkish_fold(text))
     return _WHITESPACE_RE.sub(" ", no_punct).strip()
 
 
@@ -206,6 +204,13 @@ def _standard_citation(source: dict) -> str:
     return f"({_article_label(source)})"
 
 
+def _wrap_if_bare(citation: str, match: re.Match[str]) -> str:
+    """Return ``citation`` unless the match already sits inside parentheses."""
+    before = match.string[: match.start()]
+    inside_parentheses = before.rfind("(") > before.rfind(")")
+    return match.group(0) if inside_parentheses else citation
+
+
 def map_label_citations(answer_text: str, bundle: ContextBundle) -> str:
     """Standardize citations to the parenthesized "(DocType Article)" form (defect 1).
 
@@ -242,20 +247,70 @@ def map_label_citations(answer_text: str, bundle: ContextBundle) -> str:
 
     text = _LABEL_REF_RE.sub(_replace_label, answer_text)
 
-    # Pass 2 — wrap bare, known article references not already inside parentheses. The
-    # lookbehind ``(?<![(\w])`` skips refs already opened with "(" (incl. pass-1 output)
-    # or glued to another word; the lookahead ``(?![\w])`` prevents matching a prefix of
-    # a longer id (e.g. "A.1" within "A.11").
+    # Pass 2 — wrap bare, known article references not already inside parentheses,
+    # including the later items of a shared pair such as "(Kasko A.4, Kasko A.5)". The
+    # lookahead prevents matching a prefix of a longer id ("A.1" in "A.11" or "A.1.2").
     for source in sources:
         label = _article_label(source)
         if not label:
             continue
         doc = re.escape(source.get("document_type", ""))
         art = re.escape(source.get("article_id", ""))
-        bare_re = re.compile(rf"(?<![(\w]){doc}\s+{art}(?![\w])", re.IGNORECASE)
-        text = bare_re.sub(_standard_citation(source), text)
+        bare_re = re.compile(rf"(?<!\w){doc}\s+{art}(?!\w|\.\d)", re.IGNORECASE)
+        text = bare_re.sub(partial(_wrap_if_bare, _standard_citation(source)), text)
 
     return text
+
+
+def _is_fabricated(citation: str, known: set[tuple[str, str]]) -> bool:
+    """True if ``citation`` names an article that is not among the ``known`` sources.
+
+    Text that is not a citation at all ("en geç 5 gün") is never considered fabricated.
+    """
+    match = _CITATION_RE.fullmatch(turkish_fold(citation).strip())
+    if match is None:
+        return False
+    return (match.group(1), _WHITESPACE_RE.sub(" ", match.group(2))) not in known
+
+
+def strip_fabricated_citations(answer_text: str, bundle: ContextBundle) -> str:
+    """Remove citations of articles that were never retrieved (ADR-2).
+
+    A citation the user cannot trace back to a source is worse than none, because it makes
+    an unverified statement look verified. Only the citation is removed, not the sentence:
+    if no valid citation remains, the answer goes through the grounding backstop like any
+    other uncited answer and is reported to clients as not grounded.
+
+    Only parenthesised citations are touched. An article named in running prose may be a
+    cross-reference quoted from the official text, and cutting it would break the sentence.
+
+    Args:
+        answer_text: The answer, after :func:`map_label_citations`.
+        bundle: The context whose ``sources`` are the only valid citations.
+
+    Returns:
+        The answer without unresolvable citations; unchanged if there are none.
+    """
+    known = {
+        (
+            turkish_fold(source.get("document_type", "")),
+            turkish_fold(source.get("article_id", "")),
+        )
+        for source in bundle.sources
+    }
+
+    def _clean_group(match: re.Match[str]) -> str:
+        items = _CITATION_SEPARATOR_RE.split(match.group(1))
+        valid = [item for item in items if not _is_fabricated(item, known)]
+        if len(valid) == len(items):
+            return match.group(0)
+        logger.warning(
+            "Citation check: removed %d citation(s) of articles that were not retrieved.",
+            len(items) - len(valid),
+        )
+        return f" ({', '.join(valid)})" if valid else ""
+
+    return _PAREN_GROUP_RE.sub(_clean_group, answer_text)
 
 
 def extract_cited_sources(answer_text: str, bundle: ContextBundle) -> list[dict]:
@@ -286,7 +341,8 @@ def extract_cited_sources(answer_text: str, bundle: ContextBundle) -> list[dict]
         pattern = re.compile(
             re.escape(source.get("document_type", ""))
             + r"\s+"
-            + re.escape(source.get("article_id", "")),
+            + re.escape(source.get("article_id", ""))
+            + r"(?!\d)",  # "Kasko A.1" must not match inside "Kasko A.10"
             re.IGNORECASE,
         )
         match = pattern.search(answer_text)
@@ -304,13 +360,24 @@ def extract_cited_sources(answer_text: str, bundle: ContextBundle) -> list[dict]
     return [source for _, source in found]
 
 
+def _has_content(answer_text: str) -> bool:
+    """True if anything besides parenthesised citations and connectives remains.
+
+    Smaller models occasionally reply with bare citations ("(Trafik A.1) ve (Trafik
+    A.2)"), which would otherwise pass as a perfectly cited answer.
+    """
+    words = _fold_for_overlap(_PAREN_GROUP_RE.sub(" ", answer_text)).split()
+    return any(word not in _OVERLAP_STOPWORDS for word in words)
+
+
 def apply_output_guardrails(
     result: GeneratedAnswer, bundle: ContextBundle
 ) -> GeneratedAnswer:
     """Normalise + ground-check a generated answer and attach the disclaimer (ADR-2/3).
 
-    Pipeline for a non-refusal answer: map label citations → extract the sources the
-    answer truly used → grounding backstop → append the mandatory disclaimer.
+    Pipeline for a non-refusal answer: map label citations → drop fabricated citations →
+    extract the sources the answer truly used → refuse a reply that is only citations →
+    grounding backstop → append the mandatory disclaimer.
 
     Grounding backstop (TWO-SIGNAL, conservative anti-hallucination, ADR-3): a missing
     citation alone is NOT sufficient evidence of fabrication — the model sometimes
@@ -343,7 +410,17 @@ def apply_output_guardrails(
         )
 
     answer_text = map_label_citations(result.answer, bundle)
+    answer_text = strip_fabricated_citations(answer_text, bundle)
     cited = extract_cited_sources(answer_text, bundle)
+
+    if not _has_content(answer_text):
+        logger.warning("Output guardrail: reply has no content besides citations; refusing.")
+        return GeneratedAnswer(
+            answer=REFUSAL_MESSAGE,
+            sources=[],
+            refused=True,
+            used_chunk_count=result.used_chunk_count,
+        )
 
     # Two-signal grounding backstop: only an uncited AND low-overlap answer is refused.
     if answer_text.strip() and not cited:

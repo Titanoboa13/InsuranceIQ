@@ -11,7 +11,7 @@ Turkish; the engineering, configuration, and evaluation are documented in Englis
 review.
 
 **Domains covered:** Kasko, Konut/Yangın, Sağlık, Trafik (Zorunlu Mali Sorumluluk),
-Hayat — a corpus of **372 article-aware chunks** across the five document families.
+Hayat — a corpus of **377 article-aware chunks** across the five document families.
 
 > Informational only — not binding legal or financial advice. The system never
 > presents itself as an agent of an insurer or of SEDDK.
@@ -28,12 +28,14 @@ This is a portfolio project built under an incremental-delivery rule (see
 | Ingestion → chunking → FAISS index (`pipeline/ingest.py`) | **Implemented** (the `emit_business_rules` stage is a deferred stub) |
 | Retrieval, context building, generation, guardrails (`pipeline/*`) | **Implemented** — working end-to-end via `answer_with_guardrails` |
 | Evaluation pipeline (`pipeline/evaluator.py`) | **Implemented** — results below are real runs |
-| Unit tests (`tests/test_pipeline.py`) | **Implemented** — 54 tests, all offline/mocked |
-| FastAPI `/ask`, Streamlit UI, AI-SDLC test generator | **Scaffolded skeletons** (`/health` works; `/ask`, UI, and `sdlc/test_generator.py` raise `NotImplementedError`) |
+| FastAPI (`api/main.py`) and Streamlit UI (`ui/app.py`) | **Implemented** — `/ask`, `/health`, and a Q&A page with citations |
+| Unit tests (`tests/`) | **Implemented** — 107 tests, all offline/mocked |
+| Docker setup (`Dockerfile`, `docker-compose.yml`) | **Written, not yet verified** — API and UI are tested outside containers |
+| AI-SDLC test generator (`sdlc/test_generator.py`) | **Scaffolded skeleton** (raises `NotImplementedError`) |
 
-The live Q&A path is the **guardrails entrypoint** (`pipeline.guardrails.answer_with_guardrails`),
-exercised directly and by the evaluator. `docker compose up` builds and wires the API
-+ UI services, but the `/ask` endpoint body is not yet implemented.
+The live Q&A path is the **guardrails entrypoint** (`pipeline.guardrails.answer_with_guardrails`).
+The `/ask` endpoint and the evaluator both call it, so the API serves exactly the
+behaviour the evaluation measures.
 
 ---
 
@@ -50,14 +52,15 @@ INGEST (offline, pipeline/ingest.py)
                  • "MADDE N"               → Sağlık, Hayat
                (one article kept whole; size-split only if it exceeds CHUNK_SIZE)
                 └─ Gemini embeddings (single boundary: pipeline/embeddings.py)
-                    └─ FAISS index, L2-normalized + COSINE  → data/faiss_index/
+                    └─ FAISS index, L2-normalized + inner product (= cosine)  → data/faiss_index/
 
 ASK (online, pipeline/guardrails.answer_with_guardrails)
   question
    └─ INPUT GUARDRAIL  (length cap, control-char strip, injection heuristic)
        └─ RETRIEVER (pipeline/retriever.py)
-            embed query → similarity_search_with_relevance_scores (top-k)
-            → drop hits below the relevance threshold
+            embed query → cosine score for every chunk
+            → drop hits below the similarity threshold
+            → diverse top-k (max 3 chunks per article or clause; per domain for comparisons)
            └─ CONTEXT BUILDER (pipeline/context_builder.py)
                 group by article → [Kaynak N] blocks, 1:1 with sources, token-budgeted
                └─ GENERATOR (pipeline/generator.py, Gemini, temp 0.1)
@@ -89,21 +92,23 @@ EVALUATE (offline, pipeline/evaluator.py)
   client is constructed (`gemini-embedding-001`), so the provider/model/dimension can
   be swapped without touching pipeline logic, and the query is always embedded with
   the same model used at ingest time.
-- **Retriever (`pipeline/retriever.py`).** Embeds the query and runs
-  `similarity_search_with_relevance_scores` (the relevance-score API, **not** raw L2
-  distance), yielding a `[0,1]` cosine score where higher = more relevant. Hits below
-  the configured threshold are pre-filtered out, so an out-of-scope question reaches
-  the generator with thin or empty context.
+- **Retriever (`pipeline/retriever.py`).** Embeds the query, scores every chunk by cosine
+  similarity, and drops hits below the configured threshold, so an out-of-scope question
+  reaches the generator with thin or empty context. From the rest it picks a *diverse*
+  top-k: at most three chunks per article or clause, and a separate top-k per domain when the
+  question names two or more ("kasko mu, konut mu?"), so a comparison gets evidence for
+  both sides.
 - **Context builder (`pipeline/context_builder.py`).** Groups admitted chunks by
   article and emits one `[Kaynak N]` block per unique article, kept **1:1** with the
   citation `sources` list (`sources[N-1]` ↔ `[Kaynak N]`). Token-budgeted (~4
   chars/token estimate against `MAX_CONTEXT_TOKENS`) so context cost stays bounded —
   deliberate selection, not a raw dump.
 - **Generator (`pipeline/generator.py`).** A single Gemini chat boundary
-  (`gemini-2.5-flash` in the evaluated configuration) at low temperature (0.1). The
-  system prompt hard-codes four rules: use only the `[Kaynak N]` context, cite the
-  source article in parentheses, refuse with the exact fixed sentence
-  (`"Bu bilgi sağlanan belgelerde bulunmamaktadır."`) when context is insufficient,
+  (`gemini-3.5-flash-lite`) at low temperature (0.1). The
+  system prompt hard-codes these rules: use only the `[Kaynak N]` context; cite the source
+  article in parentheses; answer from any relevant provision, stating its conditions;
+  refuse with the exact fixed sentence (`"Bu bilgi sağlanan belgelerde
+  bulunmamaktadır."`) when no provision answers the question; give a direct answer first;
   and answer in plain but legally accurate Turkish. Empty retrieval short-circuits to
   a refusal with **no** LLM call (cost/latency saving).
 - **Guardrails (`pipeline/guardrails.py`).** *Input:* length cap, control-character
@@ -125,20 +130,27 @@ EVALUATE (offline, pipeline/evaluator.py)
 A loose retrieval threshold admits candidates; the **generator reading the context and
 refusing** is the real guard; and a two-signal output backstop catches what slips
 through. *Why:* in the embedding space, relevant and irrelevant similarity scores
-**overlap** — measured during tuning at roughly relevant `~0.57–0.67` vs irrelevant
-`~0.54–0.56`. No single threshold cleanly separates them, so a strict cutoff would
-either drop good context or admit junk. The threshold is therefore set loose (`0.5` in
-the evaluated configuration), and grounding is enforced where the model can actually
+**overlap** — measured on the evaluation questions plus a few extra ones, every article
+needed for an answer scored `>= 0.668`, while the best hit for off-topic questions
+reached `0.60–0.69`. No single threshold cleanly separates them, so a strict cutoff would
+drop good context. The threshold is therefore set loose (cosine `0.65`): it rejects
+clearly unrelated questions without an LLM call, and grounding is enforced where the
+model can actually
 see the text. The output backstop converts an answer to a refusal **only** when *both*
 signals fire — no resolvable citation **and** low lexical overlap with the retrieved
-context — so a correct-but-uncited answer is kept rather than wrongly refused.
+context — so a correct-but-uncited answer is kept rather than wrongly refused. A
+citation of an article that was never retrieved is removed first, so an invented source
+counts as no source and the API reports the answer as not grounded.
 
-**2 — Cosine similarity over L2-normalized vectors, via the relevance-score API.**
-The FAISS index is built with `normalize_L2=True` + `DistanceStrategy.COSINE`, and
-retrieval uses `similarity_search_with_relevance_scores`. *Why:* this makes scores read
-"higher = more similar," so the threshold is intuitive and direction (meaning) drives
-ranking rather than vector magnitude. The raw-distance API would invert the comparison
-and silently break the refusal contract.
+**2 — Real cosine similarity, with the metric defined in one place.**
+Vectors are L2-normalized and stored in an inner-product index, so FAISS returns the
+cosine similarity itself (`pipeline/vector_store.py`). *Why one module:* LangChain's
+`DistanceStrategy.COSINE` actually builds an L2 index, `load_local` forgets the strategy,
+and the built-in inner-product "relevance score" is inverted (`1 − similarity`). An
+earlier version of this project hit the first two: ranking was still right (L2 and cosine
+order unit vectors identically), but the scores and the threshold were not cosine values.
+Building and loading now share one definition, and an index with another metric is
+rejected instead of silently mis-scored.
 
 **3 — Article-based context numbering so `[Kaynak N]` ↔ sources are 1:1.**
 The context builder emits one numbered block per *unique article* and aligns it to one
@@ -147,7 +159,7 @@ deduplicated source list and produced unresolvable `(Kaynak N)` citations in liv
 answers. Article-based numbering fixed that citation-misalignment defect.
 
 **4 — Pinned model/dimension choices for reproducibility — with one honest caveat.**
-Generation runs on `gemini-2.5-flash`; embeddings on `gemini-embedding-001`. The
+Generation runs on `gemini-3.5-flash-lite`; embeddings on `gemini-embedding-001`. The
 *intended* embedding dimension is **768** (Matryoshka/MRL truncation, for a compact
 index), but the pinned `langchain-google-genai==2.0.4` does not expose
 `output_dimensionality`. Rather than silently believe it truncated, the embeddings
@@ -169,7 +181,14 @@ answer accuracy to `~0.94`, reflecting the answers' true quality.
 
 ## Evaluation results
 
-Latest run (`gemini-2.5-flash`, `--llm-judge`, threshold `0.5`, 20 items):
+Latest run (`gemini-2.5-flash`, `--llm-judge`, threshold `0.5` on the old score scale, 20 items):
+
+> These figures were measured on `gemini-2.5-flash`, the previous default. That model is
+> no longer available to new API keys, so the default is now `gemini-3.5-flash-lite`.
+> Chunking, retrieval and the prompt have also changed since. On the current version, raw
+> retrieval recall on the same 20 questions is 1.00 (top-k was tuned on them, so treat it
+> as an upper bound).
+> The full evaluation has **not** yet been re-run on the current version.
 
 | Metric | Value |
 |---|---|
@@ -211,15 +230,10 @@ full per-item transcripts, the config used, and a cost proxy.
 
 Stated plainly — these are real and measured.
 
-- **Clause-level citation granularity is coarse.** The Konut clauses
-  (Deprem / Dahili Su / Fırtına / Kar Ağırlığı) are **not separately numbered in the
-  source PDF**; they all live under article `C.11`. So clause questions retrieve and
-  cite the correct document and region, but collapse to a single `Konut C.11` label
-  rather than a distinct clause identifier. Measured effect: the *answers* remain
-  correct (clause category answer accuracy 1.00), but clause-question latency is the
-  highest of any category (mean ~5.5s) and the citation is less specific than ideal.
-  **Deferred fix:** detect clause headers during ingestion and assign them distinct
-  `article_id`s — this requires an index rebuild.
+- **Clause citations are coarse.** The Konut clauses (Deprem / Dahili Su / Fırtına / Kar
+  Ağırlığı) have no number in the source PDF. Each clause is chunked separately and every
+  chunk names its clause, but all of them are cited as `Konut C.11`, the only number the
+  official text offers.
 - **Embeddings run at 3072 dims, not the intended 768.** Due to the
   `langchain-google-genai==2.0.4` constraint described in design decision 4. Functional,
   but the index is larger than the design target.
@@ -251,10 +265,12 @@ pip install -r requirements.txt
 cp .env.example .env
 #   set in .env:
 #     GEMINI_API_KEY=...                       (required)
-#     GEMINI_GENERATION_MODEL=models/gemini-2.5-flash
+#     GEMINI_GENERATION_MODEL=models/gemini-3.5-flash-lite
 #     GEMINI_EMBEDDING_MODEL=models/gemini-embedding-001
 
 # 3. Build the FAISS index from the PDFs (makes real embedding calls; idempotent)
+#    Paced for the Gemini free tier (100 texts/minute), so it takes about 5 minutes;
+#    raise EMBEDDING_TEXTS_PER_MINUTE on a paid tier.
 python -m pipeline.ingest --rebuild
 #   offline dry run — chunking preview only, no API calls:
 python -m pipeline.ingest --preview
@@ -265,16 +281,40 @@ python -c "from pipeline.guardrails import answer_with_guardrails as a; r=a('Kas
 #    quick generator smoke test (CLI):
 python -m pipeline.generator "Kasko sigortasında zaman aşımı süresi kaç yıldır?"
 
-# 5. Run the unit tests (offline, all Gemini calls mocked — no key needed)
+# 5. Run the API and the UI (two terminals, both from the repo root)
+python -m uvicorn api.main:app --port 8000
+python -m streamlit run ui/app.py  # keep `python -m`: bare `streamlit` can't import pipeline
+
+# 6. Run the unit tests (offline, all Gemini calls mocked — no key needed)
 pytest
 
-# 6. Run the evaluation over the ground-truth set (makes live calls; use --limit N for a smoke test)
+# 7. Run the evaluation over the ground-truth set (makes live calls; use --limit N for a smoke test)
 python -m pipeline.evaluator --llm-judge
 ```
 
-`docker compose up` builds the shared image and starts the API (`:8000`) and Streamlit
-UI (`:8501`) services; note the `/ask` endpoint and UI bodies are still scaffolds (see
-Implementation status). Configuration tunables (chunk size, top-k, similarity
+### With Docker
+
+With `.env` filled in and the PDFs in `data/raw_pdfs/`:
+
+```bash
+docker compose build
+docker compose run --rm api python -m pipeline.ingest   # only if data/faiss_index/ is empty
+docker compose up
+```
+
+Open the UI at <http://localhost:8501>, or call the API directly (interactive docs at
+<http://localhost:8000/docs>):
+
+```bash
+curl -X POST http://localhost:8000/ask -H "Content-Type: application/json" \
+  -d '{"question": "Kasko sigortasında zaman aşımı süresi kaç yıldır?"}'
+```
+
+The response carries `answer`, `citations`, `grounded` (at least one resolved citation),
+and `refused`. The key is passed at runtime through `env_file`; `.dockerignore` keeps
+`.env` out of the image.
+
+Configuration tunables (chunk size, top-k, similarity
 threshold, model names, token budget) live in one place: `pipeline/config.py`, each
 overridable via `.env`.
 
@@ -288,18 +328,19 @@ overridable via `.env`.
 | RAG framework | LangChain 0.3.7 (+ `langchain-community`, `langchain-google-genai` 2.0.4) |
 | Vector store | FAISS (`faiss-cpu` 1.9.0), local, L2-normalized + cosine |
 | Embeddings | Gemini `gemini-embedding-001` (single provider boundary) |
-| Generation | Gemini `gemini-2.5-flash` (single provider boundary, temp 0.1) |
+| Generation | Gemini `gemini-3.5-flash-lite` (single provider boundary, temp 0.1) |
 | PDF parsing | PyMuPDF (`fitz`) 1.24.13 |
-| API / UI | FastAPI 0.115.4 / Streamlit 1.39.0 *(skeletons)* |
+| API / UI | FastAPI 0.115.4 / Streamlit 1.39.0 |
 | Runtime | Docker + Docker Compose |
 | Tests | Pytest 8.3.3 + pytest-mock |
 | Config | python-dotenv, Pydantic v2 |
 
-**Testing.** All **54 unit tests** are offline and mocked — every Gemini call is
+**Testing.** All **107 unit tests** are offline and mocked — every Gemini call is
 stubbed, so `pytest` passes from a fresh checkout with **no network and no API key**.
 The tests cover the deterministic, pure surfaces: structure-aware chunking (article
 boundaries preserved, dual-scheme detection), retriever output shape/metadata, context
 builder formatting + token budget + `[Kaynak N]` alignment, guardrail input/output
-logic and the grounding backstop, and the evaluator's pure scoring helpers. The
+logic and the grounding backstop, the evaluator's pure scoring helpers, the API contract
+(validation, refusals, error mapping), and the UI states. The
 evaluation pipeline is an offline driver script, not a unit test, and does make live
 calls when run.

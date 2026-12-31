@@ -1,5 +1,4 @@
 # InsuranceIQ — base image shared by the API and UI services.
-# Skeleton: valid syntax; not yet optimized (multi-stage/caching come later).
 FROM python:3.11-slim
 
 # Keep Python lean and unbuffered for readable container logs.
@@ -12,7 +11,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Copy the application source.
+# Copy the application source (.dockerignore keeps .env and data/ out of the image).
 COPY . .
 
 # Default command is overridden per-service in docker-compose.yml.

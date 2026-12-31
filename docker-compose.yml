@@ -1,5 +1,5 @@
 # InsuranceIQ — local runtime: API + demo UI.
-# Skeleton: valid syntax, wires both services to the same image and .env.
+# Both services share one image; the FAISS index must be built first (see README).
 services:
   api:
     build: .
@@ -14,7 +14,8 @@ services:
 
   ui:
     build: .
-    command: streamlit run ui/app.py --server.address 0.0.0.0 --server.port 8501
+    # `python -m` (not bare `streamlit`) puts /app on sys.path so `import pipeline` works.
+    command: python -m streamlit run ui/app.py --server.address 0.0.0.0 --server.port 8501
     env_file:
       - .env
     environment:

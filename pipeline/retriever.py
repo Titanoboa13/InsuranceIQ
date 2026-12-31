@@ -1,8 +1,8 @@
 """Module 2 — Retriever (CLAUDE.md Section 5).
 
 Responsibility: embed the user query, run a FAISS top-k semantic search against the
-persisted index, and return the matched chunks together with a [0, 1] cosine
-*relevance* score and the source metadata needed for mandatory citations (ADR-2).
+persisted index, and return the matched chunks together with their cosine
+*similarity* score and the source metadata needed for mandatory citations (ADR-2).
 
 The relevance score feeds the refusal contract (ADR-3): chunks scoring below
 ``SIMILARITY_THRESHOLD`` are dropped here so the downstream generator sees an empty
@@ -19,7 +19,9 @@ injection points exist so tests can swap in a deterministic fake and stay offlin
 from __future__ import annotations
 
 import logging
+import re
 import sys
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -27,8 +29,22 @@ from langchain_community.vectorstores import FAISS
 
 from pipeline import config
 from pipeline.embeddings import get_embeddings
+from pipeline.text_utils import turkish_fold
+from pipeline.vector_store import open_store
 
 logger = logging.getLogger(__name__)
+
+_WORD_RE = re.compile(r"\w+")
+
+# Folded word stems that name each domain; stems, because Turkish adds suffixes
+# ("kaskom", "konutta"). "Yangın" maps to Konut: that document is the fire policy.
+_DOMAIN_STEMS: dict[str, tuple[str, ...]] = {
+    "Kasko": ("kasko",),
+    "Konut": ("konut", "yangin"),
+    "Sağlık": ("saglik", "saglig"),
+    "Trafik": ("trafik", "trafig"),
+    "Hayat": ("hayat",),
+}
 
 
 @dataclass
@@ -43,8 +59,8 @@ class RetrievedChunk:
 
     Attributes:
         text: The chunk content (a SEDDK article or article fragment).
-        score: Cosine relevance in [0, 1], higher = more relevant. Derived from the
-            COSINE-configured index via ``similarity_search_with_relevance_scores``.
+        score: Cosine similarity to the query, higher = more relevant (at most 1; see
+            :mod:`pipeline.vector_store`).
         document_type: Insurance domain of the source (e.g. "Kasko", "Sağlık").
         article_id: Source article identifier (e.g. "A.1", "Madde 2") for citation.
         title: Article/section title.
@@ -66,11 +82,6 @@ def load_index(embeddings: Any | None = None) -> FAISS:
     boundary so the query embedder matches the one used at ingest. Tests pass a
     deterministic fake to exercise the load/search path without a network or API key.
 
-    ``allow_dangerous_deserialization=True`` is required because the index sidecar
-    (``index.pkl``) is a pickled docstore. This is safe here: the index is a local
-    build artifact we generate ourselves from the source PDFs (ADR-5), never an
-    untrusted download.
-
     Args:
         embeddings: Embedding client to attach to the store. Defaults to
             :func:`get_embeddings` (the Gemini provider).
@@ -81,6 +92,7 @@ def load_index(embeddings: Any | None = None) -> FAISS:
     Raises:
         FileNotFoundError: If the index files are absent, with an actionable hint to
             run ingestion — fail fast instead of surfacing an opaque load error.
+        StaleIndexError: If the index was built for another similarity metric.
     """
     index_file = config.FAISS_INDEX_PATH / "index.faiss"
     if not index_file.exists():
@@ -92,11 +104,36 @@ def load_index(embeddings: Any | None = None) -> FAISS:
     if embeddings is None:
         embeddings = get_embeddings()
 
-    return FAISS.load_local(
-        str(config.FAISS_INDEX_PATH),
-        embeddings,
-        allow_dangerous_deserialization=True,
-    )
+    return open_store(config.FAISS_INDEX_PATH, embeddings)
+
+
+def _named_domains(query: str) -> list[str]:
+    """Return the insurance domains the question mentions by name, in a fixed order."""
+    words = _WORD_RE.findall(turkish_fold(query))
+    return [
+        domain
+        for domain, stems in _DOMAIN_STEMS.items()
+        if any(word.startswith(stems) for word in words)
+    ]
+
+
+def _take_diverse(chunks: list[RetrievedChunk], k: int) -> list[RetrievedChunk]:
+    """Take the best ``k`` chunks, at most ``MAX_CHUNKS_PER_ARTICLE`` from any article.
+
+    Without the cap one long article can fill all the slots and hide the article that
+    answers the question. A clause counts as its own article: Konut C.11 holds a dozen
+    unrelated ones.
+    """
+    per_article: Counter[tuple[str, str, str | None]] = Counter()
+    taken: list[RetrievedChunk] = []
+    for chunk in chunks:
+        if len(taken) == k:
+            break
+        key = (chunk.document_type, chunk.article_id, chunk.metadata.get("clause"))
+        if per_article[key] < config.MAX_CHUNKS_PER_ARTICLE:
+            per_article[key] += 1
+            taken.append(chunk)
+    return taken
 
 
 def retrieve(
@@ -105,28 +142,31 @@ def retrieve(
     threshold: float | None = None,
     index: FAISS | None = None,
 ) -> list[RetrievedChunk]:
-    """Return the top-k relevant chunks for ``query``, filtered by relevance threshold.
+    """Return the most relevant chunks for ``query`` (cosine similarity, best first).
 
-    Pipeline: validate input → embed query (inside FAISS) → top-k semantic search →
-    map to :class:`RetrievedChunk` → drop below-threshold hits (ADR-3).
+    Pipeline: embed the query → score every chunk → drop hits below the threshold (ADR-3)
+    → pick a diverse top-k.
 
-    We deliberately use ``similarity_search_with_relevance_scores``, NOT
-    ``similarity_search_with_score``: the index is built with COSINE
-    (``DISTANCE_STRATEGY``), so the relevance API yields a normalised [0, 1] score
-    where higher = more relevant, matching how ``SIMILARITY_THRESHOLD`` reads. The
-    raw-distance API would invert the comparison (lower = more similar) and silently
-    break the refusal contract.
+    A question naming two or more domains ("kasko mu, konut mu?") is a comparison, and
+    plain top-k tends to return only the stronger side. Each named domain then gets its
+    own top-k, so the generator sees evidence for both.
+
+    Every chunk is scored, not just k of them, because selection needs candidates beyond
+    the first k. The flat index computes all the scores anyway and holds a few hundred
+    vectors, so this costs nothing noticeable.
 
     Args:
         query: Raw user question (already length/scope-validated upstream).
-        k: Number of candidates to fetch. Defaults to ``RETRIEVAL_TOP_K``.
+        k: Maximum chunks to return (per domain for comparisons). Defaults to
+            ``RETRIEVAL_TOP_K``.
         threshold: Minimum relevance to keep a chunk. Defaults to
             ``SIMILARITY_THRESHOLD``.
         index: Pre-loaded store. Defaults to :func:`load_index` (loads from disk).
 
     Returns:
-        Chunks with ``score >= threshold``, in descending score order. May be empty —
-        an empty result is a valid, important signal that nothing relevant was found.
+        Chunks with ``score >= threshold``, in descending score order and without
+        duplicates. May be empty — a valid, important signal that nothing relevant was
+        found.
     """
     k = config.RETRIEVAL_TOP_K if k is None else k
     threshold = config.SIMILARITY_THRESHOLD if threshold is None else threshold
@@ -140,9 +180,7 @@ def retrieve(
     if index is None:
         index = load_index()
 
-    # Never log the raw query at INFO: it may carry PII (CLAUDE.md Section 8). Length
-    # is enough to reason about behaviour.
-    docs_and_scores = index.similarity_search_with_relevance_scores(query, k=k)
+    docs_and_scores = index.similarity_search_with_score(query, k=index.index.ntotal)
 
     chunks: list[RetrievedChunk] = []
     for doc, score in docs_and_scores:
@@ -160,21 +198,35 @@ def retrieve(
             )
         )
 
-    # FAISS returns nearest-first, so scores already descend; keep only the relevant
-    # ones (ADR-3). Re-sort defensively to guarantee the documented ordering contract.
-    kept = sorted(
+    relevant = sorted(
         (c for c in chunks if c.score >= threshold),
         key=lambda c: c.score,
         reverse=True,
     )
 
+    domains = _named_domains(query)
+    if len(domains) >= 2:
+        kept = [
+            chunk
+            for domain in domains
+            for chunk in _take_diverse(
+                [c for c in relevant if c.document_type == domain], k
+            )
+        ]
+        kept.sort(key=lambda c: c.score, reverse=True)
+    else:
+        kept = _take_diverse(relevant, k)
+
+    # Never log the raw query at INFO: it may carry PII (CLAUDE.md Section 8). Length
+    # is enough to reason about behaviour.
     logger.info(
-        "Retrieval: query_len=%d k=%d threshold=%.3f candidates=%d kept=%d",
+        "Retrieval: query_len=%d k=%d threshold=%.3f relevant=%d kept=%d domains=%s",
         len(query),
         k,
         threshold,
-        len(chunks),
+        len(relevant),
         len(kept),
+        domains,
     )
     return kept
 

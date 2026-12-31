@@ -1,0 +1,22 @@
+# Keep secrets, large binaries and local clutter out of the image.
+# `COPY . .` would otherwise bake .env (the real API key) into a layer.
+
+# --- Secrets: injected at runtime via env_file in docker-compose.yml ---
+.env
+*.env
+!.env.example
+
+# --- Data: mounted as a volume, never baked in (ADR-5) ---
+data/
+evaluation/results/
+
+# --- Local clutter ---
+.git/
+.venv/
+venv/
+.claude/
+.pytest_cache/
+**/__pycache__/
+**/*.pyc
+.DS_Store
+TODO.md
