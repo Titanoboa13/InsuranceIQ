@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 
 from pipeline import config
@@ -67,10 +67,12 @@ _PAREN_GROUP_RE = re.compile(r"\s*\(([^()]*)\)")
 # Separators between citations sharing one pair of parentheses.
 _CITATION_SEPARATOR_RE = re.compile(r"\s*[,;]\s*|\s+ve\s+")
 # One citation, matched on folded text: a known document type, then an article number at
-# any depth ("kasko a.5.2", "saglik madde 3"), optionally with its title. Group 2 stops at the top-level article,
-# because that is the unit sources are recorded at.
+# any depth ("kasko a.5.2", "saglik madde 3") or an annex ("trafik ek 2", "trafik ek 2 madde
+# 5"), optionally with its title. Group 2 stops at the top-level article or annex, because
+# that is the unit sources are recorded at.
 _CITATION_RE = re.compile(
-    r"(kasko|konut|saglik|trafik|hayat)\s+([a-z]\.\d+|madde\s+\d+)(?:\.\d+)*\.?"
+    r"(kasko|konut|saglik|trafik|hayat)\s+([a-z]\.\d+|madde\s+\d+|ek\s+\d+)"
+    r"(?:\.\d+)*\.?(?:\s+madde\s+\d+)?"
     r"(?:\s*[—–-].*)?"
 )
 
@@ -370,6 +372,11 @@ def _has_content(answer_text: str) -> bool:
     return any(word not in _OVERLAP_STOPWORDS for word in words)
 
 
+def _as_refusal(result: GeneratedAnswer) -> GeneratedAnswer:
+    """Return ``result`` in the canonical refusal shape, keeping its usage counters."""
+    return replace(result, answer=REFUSAL_MESSAGE, sources=[], refused=True)
+
+
 def apply_output_guardrails(
     result: GeneratedAnswer, bundle: ContextBundle
 ) -> GeneratedAnswer:
@@ -402,12 +409,7 @@ def apply_output_guardrails(
     """
     # Refusal passthrough: enforce the canonical refusal shape, no disclaimer.
     if result.refused:
-        return GeneratedAnswer(
-            answer=REFUSAL_MESSAGE,
-            sources=[],
-            refused=True,
-            used_chunk_count=result.used_chunk_count,
-        )
+        return _as_refusal(result)
 
     answer_text = map_label_citations(result.answer, bundle)
     answer_text = strip_fabricated_citations(answer_text, bundle)
@@ -415,12 +417,7 @@ def apply_output_guardrails(
 
     if not _has_content(answer_text):
         logger.warning("Output guardrail: reply has no content besides citations; refusing.")
-        return GeneratedAnswer(
-            answer=REFUSAL_MESSAGE,
-            sources=[],
-            refused=True,
-            used_chunk_count=result.used_chunk_count,
-        )
+        return _as_refusal(result)
 
     # Two-signal grounding backstop: only an uncited AND low-overlap answer is refused.
     if answer_text.strip() and not cited:
@@ -432,12 +429,7 @@ def apply_output_guardrails(
                 overlap,
                 config.GROUNDING_OVERLAP_MIN,
             )
-            return GeneratedAnswer(
-                answer=REFUSAL_MESSAGE,
-                sources=[],
-                refused=True,
-                used_chunk_count=result.used_chunk_count,
-            )
+            return _as_refusal(result)
         # Grounded but uncited: supported by context, just missing the citation format.
         logger.warning(
             "Grounding backstop: grounded but uncited (overlap %.2f >= %.2f): keeping "
@@ -446,12 +438,7 @@ def apply_output_guardrails(
             config.GROUNDING_OVERLAP_MIN,
         )
 
-    return GeneratedAnswer(
-        answer=answer_text + DISCLAIMER,
-        sources=cited,
-        refused=False,
-        used_chunk_count=result.used_chunk_count,
-    )
+    return replace(result, answer=answer_text + DISCLAIMER, sources=cited, refused=False)
 
 
 def answer_with_guardrails(question: str, k: int | None = None) -> GeneratedAnswer:

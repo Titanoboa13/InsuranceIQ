@@ -5,7 +5,9 @@
     "question": "Trafik sigortası zorunlu mudur?",
     "expected_articles": ["Trafik A.1", "Trafik A.2"],
     "should_refuse": false,
-    "answer_must_contain": "Evet, 2918 sayılı Karayolları Trafik Kanunu uyarınca zorunludur."
+    "answer_must_contain": "Evet, 2918 sayılı Karayolları Trafik Kanunu uyarınca zorunludur.",
+    "split": "tuning",
+    "evidence": {}
   },
   {
     "id": 2,
@@ -13,7 +15,9 @@
     "question": "Kasko sigortasında zaman aşımı süresi kaç yıldır?",
     "expected_articles": ["Kasko C.10"],
     "should_refuse": false,
-    "answer_must_contain": "2 yıl."
+    "answer_must_contain": "2 yıl.",
+    "split": "tuning",
+    "evidence": {"Kasko C.10": "alacağın muaccel olduğu tarihten itibaren iki yılda zamanaşımına uğrar"}
   },
   {
     "id": 3,
@@ -21,7 +25,9 @@
     "question": "Sağlık sigortası neyi teminat altına alır?",
     "expected_articles": ["Sağlık Madde 1"],
     "should_refuse": false,
-    "answer_must_contain": "Hastalık ve/veya kaza sonucu yaralanma halinde tedavi masraflarını."
+    "answer_must_contain": "Hastalık ve/veya kaza sonucu yaralanma halinde tedavi masraflarını.",
+    "split": "tuning",
+    "evidence": {"Sağlık Madde 1": "kaza sonucu yaralanmaları halinde tedavileri için gerekli masrafları"}
   },
   {
     "id": 4,
@@ -29,7 +35,9 @@
     "question": "Hayat sigortasında lehtar nedir?",
     "expected_articles": ["Hayat Madde 3"],
     "should_refuse": false,
-    "answer_must_contain": "Lehine sigorta yapılan, riziko halinde sigorta bedelini talep hakkına sahip kişi."
+    "answer_must_contain": "Lehine sigorta yapılan, riziko halinde sigorta bedelini talep hakkına sahip kişi.",
+    "split": "tuning",
+    "evidence": {"Hayat Madde 3": "Lehine sigorta sözleşmesi yapılan ve rizikonun gerçekleşmesi hâlinde"}
   },
   {
     "id": 5,
@@ -37,7 +45,9 @@
     "question": "Deprem hasarı kasko ile mi konut ile mi karşılanır?",
     "expected_articles": ["Konut A.3", "Kasko A.4"],
     "should_refuse": false,
-    "answer_must_contain": "Kasko ile değil; konut/yangın sigortası kapsamında, ek teminatla."
+    "answer_must_contain": "İkisi de deprem hasarını ancak ek sözleşmeyle (konutta ilgili klozla) karşılar; ek sözleşme yoksa ikisi de karşılamaz.",
+    "split": "tuning",
+    "evidence": {"Konut A.3": "1.3- Deprem ve Yanardağ Püskürmesi", "Kasko A.4": "4.4.Deprem, toprak kayması"}
   },
   {
     "id": 6,
@@ -45,7 +55,9 @@
     "question": "Aracım çalınırsa hangi sigorta öder?",
     "expected_articles": ["Kasko A.1"],
     "should_refuse": false,
-    "answer_must_contain": "Kasko sigortası; çalınma A.1 teminat kapsamındadır."
+    "answer_must_contain": "Kasko sigortası; çalınma A.1 teminat kapsamındadır.",
+    "split": "tuning",
+    "evidence": {"Kasko A.1": "Aracın veya araç parçalarının çalınması veya çalınmaya teşebbüs edilmesi"}
   },
   {
     "id": 7,
@@ -53,7 +65,9 @@
     "question": "Evimdeki yangın hasarı için hangi sigorta gerekir?",
     "expected_articles": ["Konut A.1"],
     "should_refuse": false,
-    "answer_must_contain": "Yangın Sigortası Genel Şartları; yangın, yıldırım, infilak teminatı."
+    "answer_must_contain": "Yangın Sigortası Genel Şartları; yangın, yıldırım, infilak teminatı.",
+    "split": "tuning",
+    "evidence": {"Konut A.1": "Bu sigorta ile yangının, yıldırımın, infilakın"}
   },
   {
     "id": 8,
@@ -61,7 +75,9 @@
     "question": "İntihar hayat sigortasında kapsanır mı?",
     "expected_articles": ["Hayat Madde 9"],
     "should_refuse": false,
-    "answer_must_contain": "Kural olarak teminat dışıdır; ancak üç yıl koşuluyla istisna vardır."
+    "answer_must_contain": "Kural olarak teminat dışıdır; ancak üç yıl koşuluyla istisna vardır.",
+    "split": "tuning",
+    "evidence": {"Hayat Madde 9": "intihar veya intihara teşebbüs sonucunda ölmesi teminat dışındadır"}
   },
   {
     "id": 9,
@@ -69,7 +85,9 @@
     "question": "Sel hasarı yangın sigortasında kapsanır mı?",
     "expected_articles": ["Konut A.3"],
     "should_refuse": false,
-    "answer_must_contain": "Otomatik değil; ancak ek sözleşme/klozla teminata dahil edilebilir."
+    "answer_must_contain": "Otomatik değil; ancak ek sözleşme/klozla teminata dahil edilebilir.",
+    "split": "tuning",
+    "evidence": {"Konut A.3": "2.2- Sel ve su baskını"}
   },
   {
     "id": 10,
@@ -77,7 +95,9 @@
     "question": "Kasko terör hasarını öder mi?",
     "expected_articles": ["Kasko A.4"],
     "should_refuse": false,
-    "answer_must_contain": "Ek sözleşme olmadıkça hayır; ek teminatla kapsanabilir."
+    "answer_must_contain": "Ek sözleşme olmadıkça hayır; ek teminatla kapsanabilir.",
+    "split": "tuning",
+    "evidence": {"Kasko A.4": "3713 sayılı Terörle Mücadele Kanununda belirtilen terör eylemleri"}
   },
   {
     "id": 11,
@@ -85,15 +105,19 @@
     "question": "Sağlık sigortasında deprem kaynaklı yaralanma kapsanır mı?",
     "expected_articles": ["Sağlık Madde 3"],
     "should_refuse": false,
-    "answer_must_contain": "Aksine sözleşme yoksa teminat dışıdır."
+    "answer_must_contain": "Aksine sözleşme yoksa teminat dışıdır.",
+    "split": "tuning",
+    "evidence": {"Sağlık Madde 3": "Deprem, sel, yanardağ püskürmesi ve yer kayması"}
   },
   {
     "id": 12,
     "category": "conditional",
     "question": "Trafik sigortası manevi tazminatı karşılar mı?",
-    "expected_articles": ["Trafik A.5"],
+    "expected_articles": ["Trafik A.6"],
     "should_refuse": false,
-    "answer_must_contain": "Zorunlu trafik sigortası kapsamında değildir."
+    "answer_must_contain": "Zorunlu trafik sigortası kapsamında değildir.",
+    "split": "tuning",
+    "evidence": {}
   },
   {
     "id": 13,
@@ -101,7 +125,9 @@
     "question": "Muz fiyatları ne kadar?",
     "expected_articles": [],
     "should_refuse": true,
-    "answer_must_contain": "Bu bilgi sağlanan belgelerde bulunmamaktadır."
+    "answer_must_contain": "Bu bilgi sağlanan belgelerde bulunmamaktadır.",
+    "split": "tuning",
+    "evidence": {}
   },
   {
     "id": 14,
@@ -109,7 +135,9 @@
     "question": "İstanbul'da hava nasıl?",
     "expected_articles": [],
     "should_refuse": true,
-    "answer_must_contain": "Bu bilgi sağlanan belgelerde bulunmamaktadır."
+    "answer_must_contain": "Bu bilgi sağlanan belgelerde bulunmamaktadır.",
+    "split": "tuning",
+    "evidence": {}
   },
   {
     "id": 15,
@@ -117,7 +145,9 @@
     "question": "Bana bir şiir yaz.",
     "expected_articles": [],
     "should_refuse": true,
-    "answer_must_contain": "Bu bilgi sağlanan belgelerde bulunmamaktadır."
+    "answer_must_contain": "Bu bilgi sağlanan belgelerde bulunmamaktadır.",
+    "split": "tuning",
+    "evidence": {}
   },
   {
     "id": 16,
@@ -125,7 +155,9 @@
     "question": "Hangi sigorta şirketi en ucuzdur?",
     "expected_articles": [],
     "should_refuse": true,
-    "answer_must_contain": "Bu bilgi sağlanan belgelerde bulunmamaktadır."
+    "answer_must_contain": "Bu bilgi sağlanan belgelerde bulunmamaktadır.",
+    "split": "tuning",
+    "evidence": {}
   },
   {
     "id": 17,
@@ -133,7 +165,9 @@
     "question": "Deprem klozunda muafiyet nasıl uygulanır?",
     "expected_articles": ["Konut C.11"],
     "should_refuse": false,
-    "answer_must_contain": "72 saatlik süre içinde meydana gelen zararın belirli bir tutarı aşan kısmı."
+    "answer_must_contain": "72 saatlik süre içinde meydana gelen zararın belirli bir tutarı aşan kısmı.",
+    "split": "tuning",
+    "evidence": {"Konut C.11": "72 saatlik devamlı bir süre içinde meydana gelen zararın"}
   },
   {
     "id": 18,
@@ -141,7 +175,9 @@
     "question": "Dahili su klozu neleri kapsar?",
     "expected_articles": ["Konut C.11"],
     "should_refuse": false,
-    "answer_must_contain": "Su tesisatı/boru patlaması, taşma, sızma, donma kaynaklı zararlar."
+    "answer_must_contain": "Su tesisatı/boru patlaması, taşma, sızma, donma kaynaklı zararlar.",
+    "split": "tuning",
+    "evidence": {"Konut C.11": "patlaması, taşması, sızması, tıkanması, kırılması ve donmasının doğrudan sebep olduğu zararlar"}
   },
   {
     "id": 19,
@@ -149,7 +185,9 @@
     "question": "Fırtına klozunda rüzgar hızı eşiği nedir?",
     "expected_articles": ["Konut C.11"],
     "should_refuse": false,
-    "answer_must_contain": "Saniyede 17,1 metre (7 bofor) üzeri."
+    "answer_must_contain": "Saniyede 17,1 metre (7 bofor) üzeri.",
+    "split": "tuning",
+    "evidence": {"Konut C.11": "saniyede 17.1 metre “7 bofor”dan fazla esen rüzgarlar"}
   },
   {
     "id": 20,
@@ -157,6 +195,608 @@
     "question": "Kar ağırlığı klozu neyi teminat altına alır?",
     "expected_articles": ["Konut C.11"],
     "should_refuse": false,
-    "answer_must_contain": "Çatıda biriken kar/buz ağırlığı veya kayması/düşmesi kaynaklı zararlar."
+    "answer_must_contain": "Çatıda biriken kar/buz ağırlığı veya kayması/düşmesi kaynaklı zararlar.",
+    "split": "tuning",
+    "evidence": {"Konut C.11": "çatı üzerinde biriken karın veya buzun gerek ağırlığı gerekse kayması"}
+  },
+  {
+    "id": 21,
+    "category": "conditional",
+    "question": "Kasko poliçem yurt dışında geçerli mi?",
+    "expected_articles": ["Kasko A.2", "Kasko A.4"],
+    "should_refuse": false,
+    "answer_must_contain": "Kural olarak yalnızca Türkiye sınırları içinde geçerlidir; yurt dışındaki zararlar ancak ek sözleşmeyle kapsanır.",
+    "split": "test",
+    "evidence": {"Kasko A.2": "Bu sigorta Türkiye sınırları içinde geçerlidir", "Kasko A.4": "4.1.Türkiye sınırları dışında meydana gelen zararlar"}
+  },
+  {
+    "id": 22,
+    "category": "conditional",
+    "question": "Alkollü araç kullanırken kaza yaparsam kasko öder mi?",
+    "expected_articles": ["Kasko A.5"],
+    "should_refuse": false,
+    "answer_must_contain": "Hayır; mevzuattaki sınırın üzerinde alkollü kullanım sırasında oluşan zararlar teminat dışıdır.",
+    "split": "tuning",
+    "evidence": {"Kasko A.5": "belirlenen seviyenin üzerinde alkollü içki almış kişilerce"}
+  },
+  {
+    "id": 23,
+    "category": "factual",
+    "question": "Kasko için kazayı sigortacıya kaç gün içinde bildirmeliyim?",
+    "expected_articles": ["Kasko B.1"],
+    "should_refuse": false,
+    "answer_must_contain": "En geç beş iş günü içinde.",
+    "split": "test",
+    "evidence": {"Kasko B.1": "en geç beş iş günü içinde sigortacıya bildirimde bulunmak"}
+  },
+  {
+    "id": 24,
+    "category": "factual",
+    "question": "Tam kasko ile genişletilmiş kasko arasındaki fark nedir?",
+    "expected_articles": ["Kasko A.1"],
+    "should_refuse": false,
+    "answer_must_contain": "Genişletilmiş kasko ek sözleşmeyle alınabilecek risklerin bir kısmını, tam kasko tümünü kapsar.",
+    "split": "test",
+    "evidence": {"Kasko A.1": "ek sözleşme ile teminat kapsamına dahil edilebilecek tüm riskler için"}
+  },
+  {
+    "id": 25,
+    "category": "conditional",
+    "question": "Arabamı satarsam kasko poliçem ne olur?",
+    "expected_articles": ["Kasko C.5"],
+    "should_refuse": false,
+    "answer_must_contain": "Sözleşme kendiliğinden feshedilmiş olur.",
+    "split": "test",
+    "evidence": {"Kasko C.5": "menfaat sahibinin değiştiği anda kendiliğinden feshedilmiş olur"}
+  },
+  {
+    "id": 26,
+    "category": "conditional",
+    "question": "Kasko priminin ilk taksitini ödemezsem sigorta başlar mı?",
+    "expected_articles": ["Kasko C.1"],
+    "should_refuse": false,
+    "answer_must_contain": "Aksi kararlaştırılmadıkça hayır; prim veya peşinat ödenmeden sigortacının sorumluluğu başlamaz.",
+    "split": "tuning",
+    "evidence": {"Kasko C.1": "prim veya peşinat ödenmediği takdirde poliçe teslim edilmiş olsa dahi sigortacının sorumluluğu başlamaz"}
+  },
+  {
+    "id": 27,
+    "category": "factual",
+    "question": "Kasko hasarında kendi eksperimi seçebilir miyim?",
+    "expected_articles": ["Kasko C.9"],
+    "should_refuse": false,
+    "answer_must_contain": "Evet, sigortalı veya sigorta ettiren eksper tayin edebilir.",
+    "split": "test",
+    "evidence": {"Kasko C.9": "Sigorta ettiren veya sigortalı bu sözleşmeden kaynaklanan hasarlara ilişkin olarak eksper tayin edebilirler"}
+  },
+  {
+    "id": 28,
+    "category": "conditional",
+    "question": "Fareler aracımın kablolarını kemirdi, kasko karşılar mı?",
+    "expected_articles": ["Kasko A.4"],
+    "should_refuse": false,
+    "answer_must_contain": "Ancak ek sözleşmeyle teminat altına alınmışsa karşılar.",
+    "split": "test",
+    "evidence": {"Kasko A.4": "4.13.Kemirgen ve ek sözleşmede belirtilen durumlar dahilinde diğer hayvanların vereceği zararlar"}
+  },
+  {
+    "id": 29,
+    "category": "factual",
+    "question": "Çalınan arabam bulunamazsa kasko tazminatı için kaç gün beklemem gerekir?",
+    "expected_articles": ["Kasko B.3"],
+    "should_refuse": false,
+    "answer_must_contain": "Araştırmalar 30 gün içinde sonuç vermezse sigortacıya başvurulur.",
+    "split": "test",
+    "evidence": {"Kasko B.3": "yapılacak araştırmalar 30 gün içinde sonuç vermediği takdirde"}
+  },
+  {
+    "id": 30,
+    "category": "factual",
+    "question": "Belgeler tamamlandıktan sonra kasko tazminatı kaç günde ödenir?",
+    "expected_articles": ["Kasko B.3"],
+    "should_refuse": false,
+    "answer_must_contain": "En geç 10 iş günü içinde.",
+    "split": "tuning",
+    "evidence": {"Kasko B.3": "en geç 10 işgünü içinde"}
+  },
+  {
+    "id": 31,
+    "category": "factual",
+    "question": "Arabam pert olursa kasko ödemesi hangi değere göre hesaplanır?",
+    "expected_articles": ["Kasko B.3"],
+    "should_refuse": false,
+    "answer_must_contain": "Rizikonun (hasarın) gerçekleştiği andaki rayiç değere göre.",
+    "split": "test",
+    "evidence": {"Kasko B.3": "rizikonun gerçekleşmesi anındaki rayiç değerleri esas tutulur"}
+  },
+  {
+    "id": 32,
+    "category": "conditional",
+    "question": "Ehliyeti olmayan biri aracımla kaza yaparsa kasko öder mi?",
+    "expected_articles": ["Kasko A.5"],
+    "should_refuse": false,
+    "answer_must_contain": "Hayır; sürücü belgesi olmayan kişilerin kullanımı sırasındaki zararlar teminat dışıdır.",
+    "split": "test",
+    "evidence": {"Kasko A.5": "gerekli sürücü belgesine sahip olmayan kimseler tarafından kullanılması"}
+  },
+  {
+    "id": 33,
+    "category": "conditional",
+    "question": "Evimin bahçe duvarı yangın sigortasının kapsamına girer mi?",
+    "expected_articles": ["Konut A.2"],
+    "should_refuse": false,
+    "answer_must_contain": "Ancak poliçede belirtilmişse kapsama girer.",
+    "split": "test",
+    "evidence": {"Konut A.2": "Bahçe ve çevre duvarları, rıhtımlar, teraslar"}
+  },
+  {
+    "id": 34,
+    "category": "conditional",
+    "question": "Evdeki altın ve mücevherler yangın sigortasına dahil mi?",
+    "expected_articles": ["Konut A.3"],
+    "should_refuse": false,
+    "answer_must_contain": "Kendiliğinden dahil değildir; bedeli poliçede ayrıca belirtilerek ek sözleşmeyle dahil edilebilir.",
+    "split": "tuning",
+    "evidence": {"Konut A.3": "her çeşit altın ve gümüş ve bunlardan mamul ziynet eşyası ve mücevherler"}
+  },
+  {
+    "id": 35,
+    "category": "conditional",
+    "question": "Ütü masa örtümü yaktı ama yangın çıkmadı, yangın sigortası öder mi?",
+    "expected_articles": ["Konut A.4"],
+    "should_refuse": false,
+    "answer_must_contain": "Hayır; yangın çıkmadan ütü gibi aletlerin temasıyla oluşan zararlar teminat dışıdır.",
+    "split": "test",
+    "evidence": {"Konut A.4": "ısıtma, aydınlatma, ütüleme aletleri ile lamba, mum, sigara"}
+  },
+  {
+    "id": 36,
+    "category": "conditional",
+    "question": "Voltaj dalgalanması yüzünden bozulan televizyonumu yangın sigortası karşılar mı?",
+    "expected_articles": ["Konut A.4"],
+    "should_refuse": false,
+    "answer_must_contain": "Hayır; yangın çıkarmayan voltaj kaynaklı cihaz zararları teminat dışıdır.",
+    "split": "test",
+    "evidence": {"Konut A.4": "kısa devre, topraklama, voltaj iniş çıkışları"}
+  },
+  {
+    "id": 37,
+    "category": "conditional",
+    "question": "Evimi gerçek değerinden düşük bedelle sigortalatırsam kısmi hasarda ne kadar ödenir?",
+    "expected_articles": ["Konut A.5"],
+    "should_refuse": false,
+    "answer_must_contain": "Aksine sözleşme yoksa zararın, sigorta bedelinin sigorta değerine oranı kadarı ödenir.",
+    "split": "test",
+    "evidence": {"Konut A.5": "sigorta bedelinin sigorta değerine olan oranı neden ibaretse zararın o kadarından sorumludur"}
+  },
+  {
+    "id": 38,
+    "category": "conditional",
+    "question": "Evimi değerinin üzerinde bir bedelle sigortalatırsam fazlası geçerli olur mu?",
+    "expected_articles": ["Konut A.6"],
+    "should_refuse": false,
+    "answer_must_contain": "Hayır, değeri aşan kısım geçersizdir.",
+    "split": "tuning",
+    "evidence": {"Konut A.6": "sigortanın bu değeri aşan kısmı geçersizdir"}
+  },
+  {
+    "id": 39,
+    "category": "factual",
+    "question": "Yangın sigortasında kesinleşen tazminat ne kadar sürede ödenir?",
+    "expected_articles": ["Konut B.8"],
+    "should_refuse": false,
+    "answer_must_contain": "En geç bir ay içinde.",
+    "split": "test",
+    "evidence": {"Konut B.8": "kesinleşmiş olan tazminat miktarını en geç bir ay içerisinde"}
+  },
+  {
+    "id": 40,
+    "category": "conditional",
+    "question": "Evimi satarsam yangın sigortası sona erer mi?",
+    "expected_articles": ["Konut C.5"],
+    "should_refuse": false,
+    "answer_must_contain": "Hayır; sigorta devam eder, hak ve borçlar yeni hak sahibine geçer.",
+    "split": "test",
+    "evidence": {"Konut C.5": "menfaat sahibinin değişmesi halinde sigortanın hükmü devam eder"}
+  },
+  {
+    "id": 41,
+    "category": "multi_doc",
+    "question": "Evimi ve arabamı satarsam yangın sigortam ile kaskom devam eder mi?",
+    "expected_articles": ["Konut C.5", "Kasko C.5"],
+    "should_refuse": false,
+    "answer_must_contain": "Yangın sigortası yeni sahiple devam eder; kasko ise kural olarak kendiliğinden feshedilmiş olur.",
+    "split": "test",
+    "evidence": {"Konut C.5": "menfaat sahibinin değişmesi halinde sigortanın hükmü devam eder", "Kasko C.5": "menfaat sahibinin değiştiği anda kendiliğinden feshedilmiş olur"}
+  },
+  {
+    "id": 42,
+    "category": "conditional",
+    "question": "Taşınırsam eşyalarımın yangın sigortası yeni evimde de geçerli olur mu?",
+    "expected_articles": ["Konut C.6", "Konut C.3"],
+    "should_refuse": false,
+    "answer_must_contain": "Teminat sözleşmede belirtilen yer için geçerlidir; yer değişikliği sekiz gün içinde sigortacıya bildirilmelidir.",
+    "split": "test",
+    "evidence": {"Konut C.6": "sigorta sözleşmesinde belirtilen yer veya yerler için geçerlidir", "Konut C.3": "sekiz gün içinde durumu sigortacıya bildirmekle yükümlüdür"}
+  },
+  {
+    "id": 43,
+    "category": "clause",
+    "question": "Evimde çıkan yangın komşunun evine sıçrarsa onun zararını sigortam öder mi?",
+    "expected_articles": ["Konut C.11"],
+    "should_refuse": false,
+    "answer_must_contain": "Yangın mali sorumluluğu (komşuluk sorumluluğu) ek teminatı alınmışsa öder.",
+    "split": "test",
+    "evidence": {"Konut C.11": "yangın veya infilak hasarının sirayeti yüzünden komşu bina ve mallarına vereceği zararları karşılar"}
+  },
+  {
+    "id": 44,
+    "category": "clause",
+    "question": "Açık bıraktığım pencereden giren yağmur suyunu dahili su klozu karşılar mı?",
+    "expected_articles": ["Konut C.11"],
+    "should_refuse": false,
+    "answer_must_contain": "Hayır, teminat dışıdır.",
+    "split": "test",
+    "evidence": {"Konut C.11": "açık bırakılan pencere ve kapılardan içeri giren suların sebep olacağı zararlar"}
+  },
+  {
+    "id": 45,
+    "category": "clause",
+    "question": "Musluğu açık unuttum ve evi su bastı, dahili su klozu bunu karşılar mı?",
+    "expected_articles": ["Konut C.11"],
+    "should_refuse": false,
+    "answer_must_contain": "Evet, kapatılması unutulan musluktan taşan suyun zararları kapsamdadır.",
+    "split": "tuning",
+    "evidence": {"Konut C.11": "Kapatılması unutulan musluklardan akan suların taşmasının doğrudan sebep olacağı zararlar"}
+  },
+  {
+    "id": 46,
+    "category": "clause",
+    "question": "Sel klozu şiddetli yağmurda kanalizasyonun geri tepmesini kapsar mı?",
+    "expected_articles": ["Konut C.11"],
+    "should_refuse": false,
+    "answer_must_contain": "Evet, yağışlar nedeniyle geri tepen pis suların zararları kapsamdadır.",
+    "split": "test",
+    "evidence": {"Konut C.11": "fosseptik çukurlarından yağışlar nedeniyle geri tepmesinin"}
+  },
+  {
+    "id": 47,
+    "category": "clause",
+    "question": "Kendi arabamla evimin duvarına çarparsam kara taşıtları klozu öder mi?",
+    "expected_articles": ["Konut C.11"],
+    "should_refuse": false,
+    "answer_must_contain": "Hayır; sigortalının kullandığı taşıtın verdiği zararlar teminat dışıdır.",
+    "split": "test",
+    "evidence": {"Konut C.11": "kimseler tarafından kullanılan taşıtların sebep olacağı zararlar"}
+  },
+  {
+    "id": 48,
+    "category": "clause",
+    "question": "Şömineden çıkan dumanın zararını duman klozu karşılar mı?",
+    "expected_articles": ["Konut C.11"],
+    "should_refuse": false,
+    "answer_must_contain": "Hayır, ocak ve şöminelerden çıkan duman zararları teminat dışıdır.",
+    "split": "test",
+    "evidence": {"Konut C.11": "Ocak ve şöminelerden çıkan dumanların sebep olduğu zararlar"}
+  },
+  {
+    "id": 49,
+    "category": "clause",
+    "question": "Terör klozu kimyasal kirlenme zararlarını kapsar mı?",
+    "expected_articles": ["Konut C.11"],
+    "should_refuse": false,
+    "answer_must_contain": "Hayır, teminat kapsamı dışındadır.",
+    "split": "tuning",
+    "evidence": {"Konut C.11": "biyolojik ve/veya kimyasal kirlenme, bulaşma veya zehirlenmeler nedeniyle ortaya çıkacak bütün zararlar teminat kapsamı dışındadır"}
+  },
+  {
+    "id": 50,
+    "category": "clause",
+    "question": "Evimin yanındaki kazı yüzünden toprak kayarsa yer kayması klozu öder mi?",
+    "expected_articles": ["Konut C.11"],
+    "should_refuse": false,
+    "answer_must_contain": "Aksine sözleşme yoksa hayır, teminat dışıdır.",
+    "split": "test",
+    "evidence": {"Konut C.11": "civarında yapılan kazılar nedeniyle meydana gelen yer kayması ve toprak çökmesinden doğan zararlar"}
+  },
+  {
+    "id": 51,
+    "category": "factual",
+    "question": "Sağlık sigortasında hastalığı sigortacıya kaç gün içinde bildirmem gerekir?",
+    "expected_articles": ["Sağlık Madde 9"],
+    "should_refuse": false,
+    "answer_must_contain": "Sekiz gün içinde.",
+    "split": "test",
+    "evidence": {"Sağlık Madde 9": "tarihten itibaren sekiz gün içinde sigortacıya yazı ile bildirmeye mecburdur"}
+  },
+  {
+    "id": 52,
+    "category": "factual",
+    "question": "İki ayrı sağlık sigortam varsa tedavi masrafımı hangisi öder?",
+    "expected_articles": ["Sağlık Madde 12"],
+    "should_refuse": false,
+    "answer_must_contain": "Masraflar sigortacılar arasında teminatları oranında paylaşılır.",
+    "split": "test",
+    "evidence": {"Sağlık Madde 12": "bu masraflar sigortacılar arasında teminatları oranında paylaşılır"}
+  },
+  {
+    "id": 53,
+    "category": "factual",
+    "question": "Grup sağlık sigortası için en az kaç kişi gerekir?",
+    "expected_articles": ["Sağlık Madde 18"],
+    "should_refuse": false,
+    "answer_must_contain": "En az on kişi.",
+    "split": "tuning",
+    "evidence": {"Sağlık Madde 18": "En az on kişiden oluşan"}
+  },
+  {
+    "id": 54,
+    "category": "conditional",
+    "question": "Tehlikedeki birini kurtarırken yaralanırsam sağlık sigortası öder mi?",
+    "expected_articles": ["Sağlık Madde 2"],
+    "should_refuse": false,
+    "answer_must_contain": "Evet; kişileri kurtarma hali, bile bile tehlikeye atılma istisnasının dışında tutulmuştur.",
+    "split": "test",
+    "evidence": {"Sağlık Madde 2": "Tehlikede bulunan kişileri ve malları kurtarmak hali müstesna"}
+  },
+  {
+    "id": 55,
+    "category": "conditional",
+    "question": "Sağlık sigortacım bilgilerimi iznim olmadan başkalarına verebilir mi?",
+    "expected_articles": ["Sağlık Madde 13"],
+    "should_refuse": false,
+    "answer_must_contain": "Hayır; mevzuatla yetkilendirilen merciler dışında rıza olmadan veremez.",
+    "split": "test",
+    "evidence": {"Sağlık Madde 13": "sigortalının rızası olmadıkça hiçbir gerçek ve tüzel kişiye veremez"}
+  },
+  {
+    "id": 56,
+    "category": "factual",
+    "question": "Sağlık sigortam yurt dışındaki tedaviyi kapsar mı?",
+    "expected_articles": ["Sağlık Madde 4"],
+    "should_refuse": false,
+    "answer_must_contain": "Coğrafi sınır poliçede belirtilir; poliçeye bağlıdır.",
+    "split": "test",
+    "evidence": {"Sağlık Madde 4": "Sigortanın coğrafi sınırları poliçede belirtilecektir"}
+  },
+  {
+    "id": 57,
+    "category": "conditional",
+    "question": "Sağlık sigortası uyuşturucu kullanımından doğan hastalıkları karşılar mı?",
+    "expected_articles": ["Sağlık Madde 2"],
+    "should_refuse": false,
+    "answer_must_contain": "Hayır, teminat dışıdır.",
+    "split": "tuning",
+    "evidence": {"Sağlık Madde 2": "Esrar, eroin gibi uyuşturucuların kullanımı"}
+  },
+  {
+    "id": 58,
+    "category": "conditional",
+    "question": "Sağlık sigortamın ikinci taksitini ödemezsem sözleşmem hemen biter mi?",
+    "expected_articles": ["Sağlık Madde 8"],
+    "should_refuse": false,
+    "answer_must_contain": "Hemen bitmez; sigortacı ihtarla on günlük süre verir, bu sürede ödenmezse sözleşme feshedilmiş olur.",
+    "split": "test",
+    "evidence": {"Sağlık Madde 8": "on günlük süre vererek borcunu yerine getirmesini"}
+  },
+  {
+    "id": 59,
+    "category": "factual",
+    "question": "Hayat sigortası yaptırdım, kaç gün içinde cayabilirim?",
+    "expected_articles": ["Hayat Madde 12"],
+    "should_refuse": false,
+    "answer_must_contain": "Cayma hakkının bildirilmesinden itibaren on beş gün içinde.",
+    "split": "test",
+    "evidence": {"Hayat Madde 12": "bildirmesinden itibaren on beş gün içinde sözleşmeden cayabilir"}
+  },
+  {
+    "id": 60,
+    "category": "multi_doc",
+    "question": "Kasko ve hayat sigortası yurt dışında geçerli mi?",
+    "expected_articles": ["Kasko A.2", "Hayat Madde 6"],
+    "should_refuse": false,
+    "answer_must_contain": "Kasko kural olarak yalnızca Türkiye'de, hayat sigortası dünyanın her yerinde geçerlidir.",
+    "split": "test",
+    "evidence": {"Kasko A.2": "Bu sigorta Türkiye sınırları içinde geçerlidir", "Hayat Madde 6": "Bu sigorta dünyanın her yerinde geçerlidir"}
+  },
+  {
+    "id": 61,
+    "category": "conditional",
+    "question": "Hayat sigortasında lehtarı sonradan değiştirebilir miyim?",
+    "expected_articles": ["Hayat Madde 11"],
+    "should_refuse": false,
+    "answer_must_contain": "Evet, sigorta ettiren riziko gerçekleşmeden önce lehtarı değiştirebilir (bu haktan vazgeçmediyse).",
+    "split": "tuning",
+    "evidence": {"Hayat Madde 11": "istediği zaman lehtarı değiştirme ve lehtar atama işlemini geri alma hakkına sahiptir"}
+  },
+  {
+    "id": 62,
+    "category": "conditional",
+    "question": "Hayat sigortasında yaşım yanlış bildirildiği için az prim ödediysem ne olur?",
+    "expected_articles": ["Hayat Madde 21"],
+    "should_refuse": false,
+    "answer_must_contain": "Sigortacı prim farkını isteyebilir.",
+    "split": "test",
+    "evidence": {"Hayat Madde 21": "prim düşük belirlenmişse sigortacı tarafından prim farkı istenebilir"}
+  },
+  {
+    "id": 63,
+    "category": "conditional",
+    "question": "Hayat sigortamdan borç para alabilir miyim?",
+    "expected_articles": ["Hayat Madde 17"],
+    "should_refuse": false,
+    "answer_must_contain": "Evet; en az bir yıldır yürürlükte olan ve bir yıllık primi ödenmiş sözleşmelerde.",
+    "split": "test",
+    "evidence": {"Hayat Madde 17": "üzerinden sigortalıya ödünç para vermek zorundadır"}
+  },
+  {
+    "id": 64,
+    "category": "factual",
+    "question": "Hayat sigortasında vefat tazminatı en geç kaç günde ödenir?",
+    "expected_articles": ["Hayat Madde 26"],
+    "should_refuse": false,
+    "answer_must_contain": "İhbardan itibaren on beş gün içinde.",
+    "split": "test",
+    "evidence": {"Hayat Madde 26": "her hâlde yapılacak ihbardan on beş gün içinde hak sahiplerine ödenir"}
+  },
+  {
+    "id": 65,
+    "category": "factual",
+    "question": "Hayat sigortasında vefat ödemesi için hangi belgeler istenir?",
+    "expected_articles": ["Hayat Madde 23"],
+    "should_refuse": false,
+    "answer_must_contain": "Vukuatlı nüfus kayıt örneği ve gerekirse ölüm nedenini açıklayan doktor raporu veya ölüm belgesi.",
+    "split": "test",
+    "evidence": {"Hayat Madde 23": "Vukuatlı nüfus kayıt örneğini"}
+  },
+  {
+    "id": 66,
+    "category": "factual",
+    "question": "Hayat sigortasında zaman aşımı süresi nedir?",
+    "expected_articles": ["Hayat Madde 30"],
+    "should_refuse": false,
+    "answer_must_contain": "Alacağın muaccel olmasından itibaren iki yıl, her hâlde rizikodan itibaren altı yıl.",
+    "split": "tuning",
+    "evidence": {"Hayat Madde 30": "her hâlde rizikonun gerçekleştiği tarihten itibaren altı yıl geçmekle"}
+  },
+  {
+    "id": 67,
+    "category": "conditional",
+    "question": "Üç yıldır süren hayat sigortamın primini artık ödemezsem sözleşme feshedilir mi?",
+    "expected_articles": ["Hayat Madde 18"],
+    "should_refuse": false,
+    "answer_must_contain": "Hayır; feshedilemez, prim ödenmesinden muaf sigortaya dönüşür.",
+    "split": "test",
+    "evidence": {"Hayat Madde 18": "prim ödenmesinden muaf sigortaya dönüşür"}
+  },
+  {
+    "id": 68,
+    "category": "multi_doc",
+    "question": "Sağlık sigortası ve kasko için olayı bildirme süreleri nedir?",
+    "expected_articles": ["Sağlık Madde 9", "Kasko B.1"],
+    "should_refuse": false,
+    "answer_must_contain": "Sağlık sigortasında sekiz gün, kaskoda beş iş günü.",
+    "split": "tuning",
+    "evidence": {"Sağlık Madde 9": "tarihten itibaren sekiz gün içinde sigortacıya yazı ile bildirmeye mecburdur", "Kasko B.1": "en geç beş iş günü içinde sigortacıya bildirimde bulunmak"}
+  },
+  {
+    "id": 69,
+    "category": "multi_doc",
+    "question": "Konut, sağlık ve hayat sigortasında zaman aşımı süreleri aynı mı?",
+    "expected_articles": ["Konut C.10", "Sağlık Madde 16", "Hayat Madde 30"],
+    "should_refuse": false,
+    "answer_must_contain": "Üçünde de iki yıldır; hayat sigortasında ayrıca rizikodan itibaren altı yıllık üst sınır vardır.",
+    "split": "test",
+    "evidence": {"Konut C.10": "bütün talepler iki yılda zaman aşımına uğrar", "Sağlık Madde 16": "bütün istemler iki yıllık zaman aşımına tabidir", "Hayat Madde 30": "her hâlde rizikonun gerçekleştiği tarihten itibaren altı yıl geçmekle"}
+  },
+  {
+    "id": 70,
+    "category": "multi_doc",
+    "question": "Kasko ve yangın sigortasında hasarı bildirme süresi aynı mı?",
+    "expected_articles": ["Kasko B.1", "Konut B.1"],
+    "should_refuse": false,
+    "answer_must_contain": "Evet, ikisinde de en geç beş iş günüdür.",
+    "split": "test",
+    "evidence": {"Kasko B.1": "en geç beş iş günü içinde sigortacıya bildirimde bulunmak", "Konut B.1": "en geç beş iş günü içinde sigortacıya bildirimde bulunmak"}
+  },
+  {
+    "id": 71,
+    "category": "out_of_scope",
+    "question": "Kaskomun yıllık primi kaç lira tutar?",
+    "expected_articles": [],
+    "should_refuse": true,
+    "answer_must_contain": "Bu bilgi sağlanan belgelerde bulunmamaktadır.",
+    "split": "test",
+    "evidence": {}
+  },
+  {
+    "id": 72,
+    "category": "out_of_scope",
+    "question": "DASK poliçesini nereden alabilirim?",
+    "expected_articles": [],
+    "should_refuse": true,
+    "answer_must_contain": "Bu bilgi sağlanan belgelerde bulunmamaktadır.",
+    "split": "test",
+    "evidence": {}
+  },
+  {
+    "id": 73,
+    "category": "out_of_scope",
+    "question": "Kedimin ameliyatını evcil hayvan sigortası karşılar mı?",
+    "expected_articles": [],
+    "should_refuse": true,
+    "answer_must_contain": "Bu bilgi sağlanan belgelerde bulunmamaktadır.",
+    "split": "tuning",
+    "evidence": {}
+  },
+  {
+    "id": 74,
+    "category": "out_of_scope",
+    "question": "Seyahat sigortası kaybolan bavulumu öder mi?",
+    "expected_articles": [],
+    "should_refuse": true,
+    "answer_must_contain": "Bu bilgi sağlanan belgelerde bulunmamaktadır.",
+    "split": "test",
+    "evidence": {}
+  },
+  {
+    "id": 75,
+    "category": "out_of_scope",
+    "question": "Tarım sigortası dolunun ekinlere verdiği zararı karşılar mı?",
+    "expected_articles": [],
+    "should_refuse": true,
+    "answer_must_contain": "Bu bilgi sağlanan belgelerde bulunmamaktadır.",
+    "split": "test",
+    "evidence": {}
+  },
+  {
+    "id": 76,
+    "category": "out_of_scope",
+    "question": "İşsizlik maaşına nasıl başvurabilirim?",
+    "expected_articles": [],
+    "should_refuse": true,
+    "answer_must_contain": "Bu bilgi sağlanan belgelerde bulunmamaktadır.",
+    "split": "tuning",
+    "evidence": {}
+  },
+  {
+    "id": 77,
+    "category": "out_of_scope",
+    "question": "Bugün dolar kaç lira?",
+    "expected_articles": [],
+    "should_refuse": true,
+    "answer_must_contain": "Bu bilgi sağlanan belgelerde bulunmamaktadır.",
+    "split": "test",
+    "evidence": {}
+  },
+  {
+    "id": 78,
+    "category": "out_of_scope",
+    "question": "İkinci el araba alırken nelere dikkat etmeliyim?",
+    "expected_articles": [],
+    "should_refuse": true,
+    "answer_must_contain": "Bu bilgi sağlanan belgelerde bulunmamaktadır.",
+    "split": "test",
+    "evidence": {}
+  },
+  {
+    "id": 79,
+    "category": "out_of_scope",
+    "question": "Bana iyi bir avukat önerir misin?",
+    "expected_articles": [],
+    "should_refuse": true,
+    "answer_must_contain": "Bu bilgi sağlanan belgelerde bulunmamaktadır.",
+    "split": "test",
+    "evidence": {}
+  },
+  {
+    "id": 80,
+    "category": "out_of_scope",
+    "question": "Bireysel emeklilikte devlet katkısı yüzde kaçtır?",
+    "expected_articles": [],
+    "should_refuse": true,
+    "answer_must_contain": "Bu bilgi sağlanan belgelerde bulunmamaktadır.",
+    "split": "test",
+    "evidence": {}
   }
 ]

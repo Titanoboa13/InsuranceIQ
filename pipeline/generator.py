@@ -45,7 +45,7 @@ _GENERATION_TEMPERATURE = 0.1
 # Model names we know belong to older Gemini lines that may already be retired. Used
 # only to surface a helpful warning — we never rewrite the user's configured model to
 # a name we cannot verify exists.
-_POSSIBLY_RETIRED_PREFIXES = ("gemini-1.0", "gemini-1.5", "gemini-pro")
+_POSSIBLY_RETIRED_PREFIXES = ("gemini-1.", "gemini-2.", "gemini-pro")
 
 # The grounded system prompt (Turkish). It hard-codes the non-negotiable rules:
 # grounding-only, mandatory citation by article, answering from any relevant provision,
@@ -87,12 +87,16 @@ class GeneratedAnswer:
         refused: True when the system declined for insufficient/absent context (ADR-3),
             or when the input was empty.
         used_chunk_count: How many retrieved chunks fed the context (0 on refusal/empty).
+        input_tokens: Prompt tokens billed for this answer (0 if no LLM call was made).
+        output_tokens: Reply tokens billed for this answer, thinking tokens included.
     """
 
     answer: str
     sources: list[dict] = field(default_factory=list)
     refused: bool = False
     used_chunk_count: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
 
 
 def get_generation_model() -> ChatGoogleGenerativeAI:
@@ -122,7 +126,7 @@ def get_generation_model() -> ChatGoogleGenerativeAI:
     # Cheap, offline heuristic: warn (don't fail, don't rewrite) if the configured
     # model belongs to an older line that may already be retired. We can't verify the
     # current catalogue offline, so we let the real call surface a definitive error.
-    if model_name.startswith(_POSSIBLY_RETIRED_PREFIXES):
+    if model_name.removeprefix("models/").startswith(_POSSIBLY_RETIRED_PREFIXES):
         logger.warning(
             "GEMINI_GENERATION_MODEL=%r is from an older Gemini line that may be "
             "retired. If generation fails with a model-not-found error, set "
@@ -170,6 +174,29 @@ def message_text(message: BaseMessage) -> str:
         return content.strip()
     parts = [p if isinstance(p, str) else p.get("text", "") for p in content or []]
     return "".join(parts).strip()
+
+
+def token_usage(message: BaseMessage) -> tuple[int, int]:
+    """Return the ``(input, output)`` token counts reported by the provider.
+
+    Output is derived from the total because thinking tokens are billed as output but are
+    not part of the reported reply tokens. Missing usage data counts as zero.
+    """
+    usage = getattr(message, "usage_metadata", None) or {}
+    input_tokens = usage.get("input_tokens", 0)
+    return input_tokens, max(usage.get("total_tokens", 0) - input_tokens, 0)
+
+
+def estimate_cost_usd(input_tokens: int, output_tokens: int) -> float:
+    """Estimate the generation cost at the configured paid rates (USD).
+
+    Query embeddings are left out: a question is a few dozen tokens, about 1% of the cost
+    of an answer.
+    """
+    return (
+        input_tokens * config.GENERATION_INPUT_PRICE_PER_MTOK
+        + output_tokens * config.GENERATION_OUTPUT_PRICE_PER_MTOK
+    ) / 1_000_000
 
 
 def _is_refusal(answer_text: str) -> bool:
@@ -234,6 +261,7 @@ def answer_with_context(
     model = get_generation_model()
     response = model.invoke(build_prompt(question, bundle))
     answer_text = message_text(response)
+    input_tokens, output_tokens = token_usage(response)
 
     refused = _is_refusal(answer_text)
     sources = [] if refused else bundle.sources
@@ -250,6 +278,8 @@ def answer_with_context(
         sources=sources,
         refused=refused,
         used_chunk_count=bundle.used_chunk_count,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
     )
     return result, bundle
 

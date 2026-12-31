@@ -1,7 +1,8 @@
 """Serving — FastAPI application.
 
 Responsibility (CLAUDE.md Section 5, Serving): expose `/health` and `/ask`
-(question → grounded Turkish answer + citations). Input is validated/sanitized at
+(question → grounded Turkish answer + citations), plus `/feedback` and `/metrics` for the
+monitoring page. Input is validated/sanitized at
 this boundary (CLAUDE.md Section 8) before reaching the pipeline; API keys are read
 from the environment only.
 
@@ -13,12 +14,13 @@ scores. The API therefore cannot drift from the behaviour the evaluation measure
 from __future__ import annotations
 
 import logging
+import time
 from typing import Annotated
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel, StringConstraints
 
-from pipeline import config
+from pipeline import config, request_log
 from pipeline.generator import GeneratedAnswer
 from pipeline.guardrails import answer_with_guardrails
 from pipeline.vector_store import StaleIndexError
@@ -38,6 +40,7 @@ _NO_INDEX_DETAIL = (
     "çalıştırılmalı."
 )
 _UPSTREAM_DETAIL = "Yanıt şu anda üretilemiyor. Lütfen daha sonra tekrar deneyin."
+_UNKNOWN_REQUEST_DETAIL = "Değerlendirilecek yanıt bulunamadı."
 
 app = FastAPI(
     title="InsuranceIQ API",
@@ -85,15 +88,43 @@ class AskResponse(BaseModel):
             ADR-2 treats an uncited answer as low-confidence, so it is not "grounded".
         refused: True when the system declined to answer (ADR-3). Kept separate from
             ``grounded`` so clients can tell a refusal from an uncited answer.
+        request_id: Pass this to `/feedback`. None if the request could not be logged.
     """
 
     answer: str
     citations: list[Citation]
     grounded: bool
     refused: bool
+    request_id: str | None
 
 
-def _to_response(result: GeneratedAnswer) -> AskResponse:
+class FeedbackRequest(BaseModel):
+    """Request body for `/feedback`.
+
+    Attributes:
+        request_id: The id `/ask` returned with the answer.
+        helpful: Whether the answer helped.
+    """
+
+    request_id: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{32}$")]
+    helpful: bool
+
+
+class RequestMetrics(BaseModel):
+    """One logged question, without its text (see :mod:`pipeline.request_log`)."""
+
+    created_at: str
+    latency_seconds: float
+    outcome: str
+    sources: list[str]
+    input_tokens: int
+    output_tokens: int
+    cost_usd: float
+    model: str
+    helpful: bool | None
+
+
+def _to_response(result: GeneratedAnswer, request_id: str | None) -> AskResponse:
     """Map the pipeline's result onto the public response schema."""
     citations = [
         Citation(
@@ -108,6 +139,7 @@ def _to_response(result: GeneratedAnswer) -> AskResponse:
         citations=citations,
         grounded=bool(citations) and not result.refused,
         refused=result.refused,
+        request_id=request_id,
     )
 
 
@@ -144,6 +176,7 @@ def ask(request: AskRequest) -> AskResponse:
     if not config.GEMINI_API_KEY:
         raise HTTPException(status_code=503, detail=_NOT_CONFIGURED_DETAIL)
 
+    start = time.perf_counter()
     try:
         result = answer_with_guardrails(request.question)
     except (FileNotFoundError, StaleIndexError) as exc:
@@ -154,9 +187,28 @@ def ask(request: AskRequest) -> AskResponse:
         # (CLAUDE.md Section 8). The traceback is available at DEBUG.
         logger.error("Pipeline failed: %s", type(exc).__name__)
         logger.debug("Pipeline failure details", exc_info=True)
+        request_log.record_request(None, time.perf_counter() - start)
         raise HTTPException(status_code=502, detail=_UPSTREAM_DETAIL) from exc
 
-    return _to_response(result)
+    request_id = request_log.record_request(result, time.perf_counter() - start)
+    return _to_response(result, request_id)
+
+
+@app.post("/feedback", status_code=204, response_model=None)
+def feedback(request: FeedbackRequest) -> None:
+    """Store whether an answer helped its reader.
+
+    Raises:
+        HTTPException: 404 if the id belongs to no logged answer.
+    """
+    if not request_log.record_feedback(request.request_id, request.helpful):
+        raise HTTPException(status_code=404, detail=_UNKNOWN_REQUEST_DETAIL)
+
+
+@app.get("/metrics", response_model=list[RequestMetrics])
+def metrics(days: Annotated[int, Query(ge=1, le=365)] = 30) -> list[dict]:
+    """Return the usage log of the last ``days`` days for the monitoring page."""
+    return request_log.read_requests(days)
 
 
 if __name__ == "__main__":

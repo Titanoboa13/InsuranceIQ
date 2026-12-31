@@ -36,6 +36,11 @@ def _get_float(name: str, default: float) -> float:
     return float(os.getenv(name, str(default)))
 
 
+def _get_bool(name: str, default: bool) -> bool:
+    """Return an environment flag ("true"/"1"/"yes", any case) or its default."""
+    return os.getenv(name, str(default)).strip().lower() in {"true", "1", "yes"}
+
+
 # --- Project paths -----------------------------------------------------------
 # Resolve paths relative to the repo root so the app works regardless of the
 # current working directory (CLI, Docker, tests).
@@ -50,6 +55,11 @@ FAISS_INDEX_PATH: Path = PROJECT_ROOT / _get_str("FAISS_INDEX_PATH", "data/faiss
 # Machine-readable insurance rules emitted by ingestion (Module 1).
 BUSINESS_RULES_PATH: Path = PROJECT_ROOT / _get_str(
     "BUSINESS_RULES_PATH", "data/business_rules.json"
+)
+
+# Usage log for the monitoring page (SQLite; no question or answer text). Gitignored.
+REQUEST_LOG_PATH: Path = PROJECT_ROOT / _get_str(
+    "REQUEST_LOG_PATH", "data/request_log.sqlite3"
 )
 
 # --- Gemini models -----------------------------------------------------------
@@ -83,6 +93,17 @@ GEMINI_GENERATION_MODEL: str = _get_str(
     "GEMINI_GENERATION_MODEL", "models/gemini-3.5-flash-lite"
 )
 
+# Evaluation sends at most this many generation requests per minute. The Gemini free tier
+# allows 15; 12 leaves room for a request arriving late in the previous window.
+GENERATION_REQUESTS_PER_MINUTE: int = _get_int("GENERATION_REQUESTS_PER_MINUTE", 12)
+
+# USD per 1M tokens, used only to estimate cost in evaluation reports. These are the paid
+# standard rates for gemini-3.5-flash-lite (output includes thinking tokens), read on
+# 2027-01-01 from https://ai.google.dev/gemini-api/docs/pricing. Update them together with
+# the model.
+GENERATION_INPUT_PRICE_PER_MTOK: float = _get_float("GENERATION_INPUT_PRICE_PER_MTOK", 0.30)
+GENERATION_OUTPUT_PRICE_PER_MTOK: float = _get_float("GENERATION_OUTPUT_PRICE_PER_MTOK", 2.50)
+
 # --- Chunking (ADR-1: structure-aware) ---------------------------------------
 # 1000 chars ≈ one SEDDK article on average — large enough to keep an article's
 # legal meaning intact, small enough to keep embeddings focused.
@@ -111,6 +132,14 @@ MAX_CHUNKS_PER_ARTICLE: int = _get_int("MAX_CHUNKS_PER_ARTICLE", 3)
 # generator's grounded refusal is the real guard. Re-measure if the embedding model or
 # the chunking changes.
 SIMILARITY_THRESHOLD: float = _get_float("SIMILARITY_THRESHOLD", 0.65)
+
+# Combine the vector ranking with a keyword (BM25) ranking. Off until the evaluation shows
+# that it finds more of the expected articles than vector search alone.
+HYBRID_SEARCH: bool = _get_bool("HYBRID_SEARCH", False)
+
+# Keyword search compares only the first characters of each word. Turkish puts its suffixes
+# at the end ("sigortacının", "sigortacıya"), so a fixed prefix is a dependency-free stemmer.
+KEYWORD_PREFIX_CHARS: int = _get_int("KEYWORD_PREFIX_CHARS", 5)
 
 # --- Output guardrails -------------------------------------------------------
 # Minimum lexical-overlap fraction between an answer and the retrieved context for

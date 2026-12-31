@@ -1,5 +1,8 @@
 # InsuranceIQ
 
+[![tests](https://github.com/Titanoboa13/InsuranceIQ/actions/workflows/tests.yml/badge.svg)](https://github.com/Titanoboa13/InsuranceIQ/actions/workflows/tests.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 A domain-aware **Retrieval-Augmented Generation (RAG)** system for the Turkish
 insurance domain. InsuranceIQ answers questions about official Turkish insurance
 *Genel Şartlar* (general conditions) — the documents published by **SEDDK** — and is
@@ -25,13 +28,16 @@ This is a portfolio project built under an incremental-delivery rule (see
 
 | Area | Status |
 |---|---|
-| Ingestion → chunking → FAISS index (`pipeline/ingest.py`) | **Implemented** (the `emit_business_rules` stage is a deferred stub) |
+| Ingestion → chunking → FAISS index (`pipeline/ingest.py`) | **Implemented** |
+| Machine-readable rules (`pipeline/business_rules.py`) | **Implemented** — ingestion writes `data/business_rules.json` |
 | Retrieval, context building, generation, guardrails (`pipeline/*`) | **Implemented** — working end-to-end via `answer_with_guardrails` |
+| Hybrid search (`pipeline/keyword_search.py`) | **Implemented, off by default** — not yet shown to beat vector search on the evaluation set |
 | Evaluation pipeline (`pipeline/evaluator.py`) | **Implemented** — results below are real runs |
-| FastAPI (`api/main.py`) and Streamlit UI (`ui/app.py`) | **Implemented** — `/ask`, `/health`, and a Q&A page with citations |
-| Unit tests (`tests/`) | **Implemented** — 107 tests, all offline/mocked |
+| FastAPI (`api/main.py`) and Streamlit UI (`ui/app.py`) | **Implemented** — `/ask`, `/health`, and a Q&A page with citations and a helpful / not helpful vote |
+| Monitoring (`pipeline/request_log.py`, `ui/monitoring.py`) | **Implemented** — latency, refusals, cost, most cited articles and votes; question text is never stored |
+| Unit tests (`tests/`) | **Implemented** — 392 tests, all offline/mocked, run by GitHub Actions on every push |
 | Docker setup (`Dockerfile`, `docker-compose.yml`) | **Implemented** — `docker compose up` verified with a prebuilt index: a cited answer and an out-of-scope refusal, through both the API and the UI |
-| AI-SDLC test generator (`sdlc/test_generator.py`) | **Scaffolded skeleton** (raises `NotImplementedError`) |
+| AI-SDLC test generator (`sdlc/test_generator.py`) | **Implemented** — example output, reviewed by hand, in `tests/generated/` |
 
 The live Q&A path is the **guardrails entrypoint** (`pipeline.guardrails.answer_with_guardrails`).
 The `/ask` endpoint and the evaluator both call it, so the API serves exactly the
@@ -51,6 +57,7 @@ INGEST (offline, pipeline/ingest.py)
                  • lettered  "A.1 / B.3"  → Kasko, Konut/Yangın, Trafik
                  • "MADDE N"               → Sağlık, Hayat
                (one article kept whole; size-split only if it exceeds CHUNK_SIZE)
+                ├─ key rules → data/business_rules.json (deterministic, verbatim text)
                 └─ Gemini embeddings (single boundary: pipeline/embeddings.py)
                     └─ FAISS index, L2-normalized + inner product (= cosine)  → data/faiss_index/
 
@@ -60,6 +67,7 @@ ASK (online, pipeline/guardrails.answer_with_guardrails)
        └─ RETRIEVER (pipeline/retriever.py)
             embed query → cosine score for every chunk
             → drop hits below the similarity threshold
+            → optional: fuse with a keyword (BM25) ranking (HYBRID_SEARCH)
             → diverse top-k (max 3 chunks per article or clause; per domain for comparisons)
            └─ CONTEXT BUILDER (pipeline/context_builder.py)
                 group by article → [Kaynak N] blocks, 1:1 with sources, token-budgeted
@@ -72,7 +80,7 @@ ASK (online, pipeline/guardrails.answer_with_guardrails)
                        └─ answer + citations
 
 EVALUATE (offline, pipeline/evaluator.py)
-  20-item human ground truth → refusal acc · answer acc · retrieval recall · latency · cost
+  80-item ground truth (34 tuning + 46 held-out) → refusal acc · answer acc · retrieval recall · latency · cost
 ```
 
 ### Stage notes
@@ -87,7 +95,13 @@ EVALUATE (offline, pipeline/evaluator.py)
   per document — **lettered** (`A.1`, `B.3`) for Kasko/Konut/Trafik and **`MADDE N`**
   for Sağlık/Hayat. A new chunk starts only at a top-level article boundary; deeper
   sub-numbering stays inside its parent article, and each chunk carries
-  `{document, document_type, scheme, article_id, title}` metadata for citations.
+  `{document, document_type, scheme, article_id, title}` metadata for citations. The
+  annexes of the traffic policy are kept apart as `Ek 1`, `Ek 2`, ...: they list car parts
+  under codes such as `A.5`, which would otherwise be indexed and cited as article A.5.
+- **Business rules (`pipeline/business_rules.py`).** Classifies articles by their official
+  heading (coverage, exclusions, limitation periods, claim duties, ...) and writes them as
+  JSON with the periods they mention as numbers. No LLM is involved and the text is copied
+  verbatim, because a paraphrase of a legal rule is a different rule.
 - **Embeddings boundary (`pipeline/embeddings.py`).** The single place an embedding
   client is constructed (`gemini-embedding-001`), so the provider/model/dimension can
   be swapped without touching pipeline logic, and the query is always embedded with
@@ -97,10 +111,16 @@ EVALUATE (offline, pipeline/evaluator.py)
   reaches the generator with thin or empty context. From the rest it picks a *diverse*
   top-k: at most three chunks per article or clause, and a separate top-k per domain when the
   question names two or more ("kasko mu, konut mu?"), so a comparison gets evidence for
-  both sides.
+  both sides. With `HYBRID_SEARCH=true` the ranking is fused with BM25 keyword search
+  (`pipeline/keyword_search.py`), which compares words by their first five letters because
+  Turkish puts its suffixes at the end. A question with no similar enough chunk is still
+  refused: a shared word alone never makes it answerable.
 - **Context builder (`pipeline/context_builder.py`).** Groups admitted chunks by
   article and emits one `[Kaynak N]` block per unique article, kept **1:1** with the
-  citation `sources` list (`sources[N-1]` ↔ `[Kaynak N]`). Token-budgeted (~4
+  citation `sources` list (`sources[N-1]` ↔ `[Kaynak N]`). Neighbouring slices of a split
+  article are joined back in document order: in score order, a slice that began
+  mid-sentence once made the system state that floods are covered without an additional
+  agreement, the opposite of Konut A.3. Token-budgeted (~4
   chars/token estimate against `MAX_CONTEXT_TOKENS`) so context cost stays bounded —
   deliberate selection, not a raw dump.
 - **Generator (`pipeline/generator.py`).** A single Gemini chat boundary
@@ -116,11 +136,27 @@ EVALUATE (offline, pipeline/evaluator.py)
   citations to the `(DocType Article)` form, extract only the sources the answer
   actually cited (not every retrieved chunk), a two-signal grounding backstop, and a
   mandatory informational disclaimer appended to every grounded answer.
-- **Evaluation (`pipeline/evaluator.py`).** Runs the real pipeline over a 20-item
-  human-authored ground-truth set and scores refusal accuracy, answer accuracy
+- **Evaluation (`pipeline/evaluator.py`).** Runs the real pipeline over an 80-item
+  ground-truth set and scores refusal accuracy, answer accuracy
   (offline tiered string matcher by default, or an opt-in LLM judge), retrieval recall
-  (both cited and raw/pre-generation), latency (mean/p50/p95), and a call-count cost
-  proxy.
+  (both cited and raw/pre-generation), latency (mean/p50/p95), and estimated cost from the
+  token counts Gemini reports. With `--llm-judge` it also checks every answer against the
+  retrieved text and reports a hallucination rate; the judge has to name the source of each
+  claim before its verdict, and that reasoning is kept in the report. Calls are paced to
+  the free tier's quota, outside the timed section. Every expected answer carries the
+  sentence it rests on, quoted verbatim, and a test checks the quotes against the PDFs.
+  34 questions are for choosing settings; the other 46 are held out. `--repeat N` asks
+  everything N times and lists the questions whose result changes.
+- **Retrieval experiments (`pipeline/experiments.py`).** Compares vector and hybrid search,
+  top-k and the threshold by retrieval alone. Each question is embedded once and cached, so
+  trying another setting costs no quota.
+- **Monitoring (`pipeline/request_log.py`, `ui/monitoring.py`).** The API logs one SQLite row
+  per question: time, latency, outcome, cited articles, tokens, estimated cost and the
+  user's vote. Questions and answers are deliberately not stored, since people may put
+  personal data in them. A failing log never costs the user their answer.
+- **AI-SDLC (`sdlc/test_generator.py`).** Has Gemini draft a pytest file for a module and
+  checks the draft without running it (syntax, real tests, no network imports), with one
+  retry. A developer reviews and runs it; generated code is never executed automatically.
 
 ---
 
@@ -168,7 +204,7 @@ warning and falls back to the model default. **The system therefore runs at the
 3072-dim default today.** This is documented, not hidden; enabling 768-dim requires a
 `langchain-google-genai` major-version upgrade (a separate dependency-resolution task).
 
-**5 — Human-authored ground truth + LLM judge, with the judge hand-checked.**
+**5 — Ground truth tied to the source text + LLM judge, with the judge hand-checked.**
 Evaluation defaults to a deterministic, offline tiered string matcher, but the
 preferred scoring is the opt-in LLM judge (`--llm-judge`) checking semantic entailment.
 *Why:* the string matcher **under-counted** correct Turkish answers (valid paraphrase
@@ -185,10 +221,9 @@ Latest run (`gemini-2.5-flash`, `--llm-judge`, threshold `0.5` on the old score 
 
 > These figures were measured on `gemini-2.5-flash`, the previous default. That model is
 > no longer available to new API keys, so the default is now `gemini-3.5-flash-lite`.
-> Chunking, retrieval and the prompt have also changed since. On the current version, raw
-> retrieval recall on the same 20 questions is 1.00 (top-k was tuned on them, so treat it
-> as an upper bound).
-> The full evaluation has **not** yet been re-run on the current version.
+> Chunking, retrieval, the prompt and the question set (now 80 items) have also changed
+> since. The full evaluation has **not** yet been re-run on the current version, so these
+> numbers describe an older one.
 
 | Metric | Value |
 |---|---|
@@ -222,7 +257,7 @@ most (e.g. earthquake/flood questions that resolve to the Konut clause article �
 Limitations).
 
 Reports are written to `evaluation/results/eval_<timestamp>.json` (gitignored) with
-full per-item transcripts, the config used, and a cost proxy.
+full per-item transcripts, the config used, and the estimated cost.
 
 ---
 
@@ -234,6 +269,9 @@ Stated plainly — these are real and measured.
   Ağırlığı) have no number in the source PDF. Each clause is chunked separately and every
   chunk names its clause, but all of them are cited as `Konut C.11`, the only number the
   official text offers.
+- **The traffic policy text is not current.** The indexed PDF includes amendments up to
+  4 December 2021. Later amendments, reported for 2026, are not in it, so answers about
+  traffic insurance can be out of date.
 - **Embeddings run at 3072 dims, not the intended 768.** Due to the
   `langchain-google-genai==2.0.4` constraint described in design decision 4. Functional,
   but the index is larger than the design target.
@@ -244,8 +282,10 @@ Stated plainly — these are real and measured.
   obvious "ignore your instructions / reveal your system prompt" phrases (Turkish and
   English) before they reach the model. The real defense is the grounded prompt plus the
   grounding backstop, not this list.
-- **The ground-truth set is small (20 items).** Enough to be indicative and to catch
-  regressions, but not statistically robust.
+- **The ground-truth set is small (80 items).** Enough to be indicative and to catch
+  regressions, but a difference of one or two questions is not significant.
+- **The usage log is public to API clients.** `/metrics` has no login, in line with the
+  project's scope (no user accounts). It exposes no text and no request ids.
 
 ---
 
@@ -253,7 +293,15 @@ Stated plainly — these are real and measured.
 
 Prerequisites: Python 3.11+, a Gemini API key, and the SEDDK PDFs placed in
 `data/raw_pdfs/` (gitignored; PDFs are the source of truth, the index is a build
-artifact).
+artifact). The insurance domain is recognised from the file name:
+
+| File | Document (*Genel Şartlar*) |
+|---|---|
+| `kasko.pdf` | Kara Araçları Kasko Sigortası |
+| `konut.pdf` | Yangın Sigortası, with its clauses |
+| `saglik.pdf` | Sağlık Sigortası |
+| `trafik.pdf` | Karayolları Motorlu Araçlar Zorunlu Mali Sorumluluk Sigortası, with its annexes |
+| `hayat.pdf` | Hayat Sigortası |
 
 ```bash
 # 1. Environment
@@ -290,6 +338,13 @@ pytest
 
 # 7. Run the evaluation over the ground-truth set (makes live calls; use --limit N for a smoke test)
 python -m pipeline.evaluator --llm-judge
+#    three times over the held-out questions, to see how stable the results are:
+python -m pipeline.evaluator --llm-judge --split test --repeat 3
+#    compare retrieval settings without generating answers:
+python -m pipeline.experiments
+
+# 8. Draft unit tests for a module with the LLM, then review them before running
+python -m sdlc.test_generator pipeline/text_utils.py
 ```
 
 ### With Docker
@@ -311,7 +366,7 @@ curl -X POST http://localhost:8000/ask -H "Content-Type: application/json" \
 ```
 
 The response carries `answer`, `citations`, `grounded` (at least one resolved citation),
-and `refused`. The key is passed at runtime through `env_file`; `.dockerignore` keeps
+`refused`, and a `request_id` for `POST /feedback`. The key is passed at runtime through `env_file`; `.dockerignore` keeps
 `.env` out of the image.
 
 Configuration tunables (chunk size, top-k, similarity
@@ -335,12 +390,17 @@ overridable via `.env`.
 | Tests | Pytest 8.3.3 + pytest-mock |
 | Config | python-dotenv, Pydantic v2 |
 
-**Testing.** All **107 unit tests** are offline and mocked — every Gemini call is
+**Testing.** All **392 unit tests** are offline and mocked — every Gemini call is
 stubbed, so `pytest` passes from a fresh checkout with **no network and no API key**.
 The tests cover the deterministic, pure surfaces: structure-aware chunking (article
 boundaries preserved, dual-scheme detection), retriever output shape/metadata, context
 builder formatting + token budget + `[Kaynak N]` alignment, guardrail input/output
-logic and the grounding backstop, the evaluator's pure scoring helpers, the API contract
+logic and the grounding backstop, the evaluator's scoring, the business rules, the API contract
 (validation, refusals, error mapping), and the UI states. The
 evaluation pipeline is an offline driver script, not a unit test, and does make live
 calls when run.
+
+## License
+
+[MIT](LICENSE) for the code. The policy documents are official texts and are not part of
+this repository.

@@ -22,6 +22,11 @@ pymupdf==1.24.13
 fastapi==0.115.4
 uvicorn[standard]==0.32.0
 streamlit==1.39.0
+pandas==2.3.3
+altair==5.5.0
+# Not imported directly, but Streamlit accepts any pyarrow, and newer ones need NumPy 2,
+# which langchain 0.3.7 rules out.
+pyarrow==24.0.0
 # HTTP client for the UI; also required by FastAPI's TestClient.
 httpx==0.28.1
 

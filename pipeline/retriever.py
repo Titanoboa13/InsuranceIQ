@@ -29,6 +29,7 @@ from langchain_community.vectorstores import FAISS
 
 from pipeline import config
 from pipeline.embeddings import get_embeddings
+from pipeline.keyword_search import Bm25Index
 from pipeline.text_utils import turkish_fold
 from pipeline.vector_store import open_store
 
@@ -45,6 +46,11 @@ _DOMAIN_STEMS: dict[str, tuple[str, ...]] = {
     "Trafik": ("trafik", "trafig"),
     "Hayat": ("hayat",),
 }
+
+
+# Standard constant of reciprocal rank fusion: it keeps a single first place in one ranking
+# from outweighing good places in both.
+_RRF_K = 60
 
 
 @dataclass
@@ -136,13 +142,44 @@ def _take_diverse(chunks: list[RetrievedChunk], k: int) -> list[RetrievedChunk]:
     return taken
 
 
+def _fuse_with_keywords(
+    query: str, ranked: list[RetrievedChunk], threshold: float, k: int
+) -> list[RetrievedChunk]:
+    """Re-rank ``ranked`` (all chunks, best cosine first) by vector and keyword rank.
+
+    Reciprocal rank fusion uses only the positions, because a cosine similarity and a BM25
+    score are not on a common scale. A chunk qualifies by passing the cosine threshold or by
+    being among the ``k`` best keyword matches; the second route is the point of the
+    hybrid: it finds an article that shares the question's exact term but not its phrasing.
+    """
+    # The domain and heading are searched too: articles rarely repeat their policy's name.
+    texts = [f"{c.document_type} {c.title}\n{c.text}" for c in ranked]
+    scores = Bm25Index(texts).scores(query)
+    matches = [i for i in range(len(ranked)) if scores[i] > 0]
+    matches.sort(key=lambda i: scores[i], reverse=True)
+    keyword_rank = {position: rank for rank, position in enumerate(matches, start=1)}
+
+    def fused(position: int) -> float:
+        score = 1 / (_RRF_K + position + 1)
+        if position in keyword_rank:
+            score += 1 / (_RRF_K + keyword_rank[position])
+        return score
+
+    qualified = [
+        i for i, chunk in enumerate(ranked)
+        if chunk.score >= threshold or keyword_rank.get(i, k + 1) <= k
+    ]
+    return [ranked[i] for i in sorted(qualified, key=fused, reverse=True)]
+
+
 def retrieve(
     query: str,
     k: int | None = None,
     threshold: float | None = None,
     index: FAISS | None = None,
+    hybrid: bool | None = None,
 ) -> list[RetrievedChunk]:
-    """Return the most relevant chunks for ``query`` (cosine similarity, best first).
+    """Return the most relevant chunks for ``query``, best first.
 
     Pipeline: embed the query → score every chunk → drop hits below the threshold (ADR-3)
     → pick a diverse top-k.
@@ -162,14 +199,18 @@ def retrieve(
         threshold: Minimum relevance to keep a chunk. Defaults to
             ``SIMILARITY_THRESHOLD``.
         index: Pre-loaded store. Defaults to :func:`load_index` (loads from disk).
+        hybrid: Also rank by keywords (see :func:`_fuse_with_keywords`). Defaults to
+            ``HYBRID_SEARCH``.
 
     Returns:
-        Chunks with ``score >= threshold``, in descending score order and without
-        duplicates. May be empty — a valid, important signal that nothing relevant was
-        found.
+        Chunks without duplicates, ordered by cosine similarity, or by the fused rank in
+        hybrid mode. Empty if no chunk reaches ``threshold`` — a valid, important signal
+        that nothing relevant was found. Hybrid mode keeps that rule: a shared word alone
+        must not turn an off-topic question into an answerable one.
     """
     k = config.RETRIEVAL_TOP_K if k is None else k
     threshold = config.SIMILARITY_THRESHOLD if threshold is None else threshold
+    hybrid = config.HYBRID_SEARCH if hybrid is None else hybrid
 
     # Short-circuit empty/whitespace input BEFORE touching embeddings: an empty query
     # has no meaningful vector and would waste an API call (and could throw).
@@ -198,22 +239,21 @@ def retrieve(
             )
         )
 
-    relevant = sorted(
-        (c for c in chunks if c.score >= threshold),
-        key=lambda c: c.score,
-        reverse=True,
-    )
+    chunks.sort(key=lambda c: c.score, reverse=True)
+    relevant = [c for c in chunks if c.score >= threshold]
+    if hybrid and relevant:
+        relevant = _fuse_with_keywords(query, chunks, threshold, k)
 
     domains = _named_domains(query)
     if len(domains) >= 2:
-        kept = [
-            chunk
+        chosen = {
+            id(chunk)
             for domain in domains
             for chunk in _take_diverse(
                 [c for c in relevant if c.document_type == domain], k
             )
-        ]
-        kept.sort(key=lambda c: c.score, reverse=True)
+        }
+        kept = [c for c in relevant if id(c) in chosen]
     else:
         kept = _take_diverse(relevant, k)
 

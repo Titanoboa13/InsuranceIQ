@@ -28,7 +28,9 @@ def test_ask_returns_answer_with_citations(client, mocker) -> None:
     response = client.post("/ask", json={"question": "  Zaman aşımı kaç yıl?  "})
 
     assert response.status_code == 200
-    assert response.json() == {
+    body = response.json()
+    assert len(body.pop("request_id")) == 32
+    assert body == {
         "answer": "İki yıl (Kasko C.10).",
         "citations": [
             {"document": "Kasko", "article_id": "C.10", "title": "Zamanaşımı"}

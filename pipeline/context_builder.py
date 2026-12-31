@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 
 from pipeline import config
 from pipeline.retriever import RetrievedChunk
+from pipeline.text_utils import append_slice
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +26,9 @@ logger = logging.getLogger(__name__)
 # need it to keep context cost bounded, not to be exact, so we avoid pulling in a
 # tokenizer dependency just to count budget (CLAUDE.md Section 10: no heavy deps).
 _CHARS_PER_TOKEN = 4
+
+# Shown between slices that are not neighbours, so the model does not read across the gap.
+_GAP_MARK = "[…]"
 
 
 @dataclass
@@ -76,6 +80,34 @@ def _article_header(document_type: str, article_id: str, title: str, index: int)
     return f"[Kaynak {index} | {descriptor}]"
 
 
+def _join_slices(chunks: list[RetrievedChunk]) -> str:
+    """Join one article's chunks in document order, restoring sentences cut by chunking.
+
+    In score order, a slice that starts mid-sentence can state the opposite of the law: a
+    slice of Konut A.3 opens with "... are covered even without an additional agreement"
+    and lists floods, while the condition (only fire caused by the flood) ends the slice
+    before it. Clauses are kept apart, in the order their best chunk ranked.
+    """
+    by_clause: dict[str | None, list[RetrievedChunk]] = {}
+    for chunk in chunks:
+        by_clause.setdefault(chunk.metadata.get("clause"), []).append(chunk)
+
+    texts: list[str] = []
+    for group in by_clause.values():
+        group.sort(key=lambda c: c.metadata.get("part", 0))
+        text = group[0].text
+        for previous, current in zip(group, group[1:]):
+            step = current.metadata.get("part", 0) - previous.metadata.get("part", 0)
+            if step == 1:
+                text = append_slice(text, current.text)
+            elif step > 1:
+                text = f"{text}\n{_GAP_MARK}\n{current.text}"
+            else:  # no slice numbers to go by
+                text = f"{text}\n{current.text}"
+        texts.append(text)
+    return "\n".join(texts)
+
+
 def build_context(
     chunks: list[RetrievedChunk], max_tokens: int | None = None
 ) -> ContextBundle:
@@ -84,8 +116,8 @@ def build_context(
     Two-pass design. First we ADMIT chunks in descending-score order under the token
     budget (always keeping the top chunk so context is never empty). Then we GROUP the
     admitted chunks by ``(document_type, article_id)`` in first-seen order and emit one
-    ``[Kaynak N]`` block per unique article, concatenating the texts of an article's
-    chunks under its single header. ``sources[N-1]`` therefore corresponds exactly to
+    ``[Kaynak N]`` block per unique article, joining an article's chunks in document order
+    under its single header (see :func:`_join_slices`). ``sources[N-1]`` therefore corresponds exactly to
     ``[Kaynak N]`` — the alignment the generator and guardrails rely on (ADR-2).
 
     Args:
@@ -147,7 +179,7 @@ def build_context(
         article_chunks = grouped[key]
         first = article_chunks[0]
         header = _article_header(first.document_type, first.article_id, first.title, index)
-        body = "\n".join(c.text for c in article_chunks)
+        body = _join_slices(article_chunks)
         blocks.append(f"{header}\n{body}")
         sources.append(
             {

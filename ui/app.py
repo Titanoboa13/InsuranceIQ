@@ -12,58 +12,11 @@ only ``ui/`` and ``import pipeline`` then fails.
 
 from __future__ import annotations
 
-import httpx
 import streamlit as st
 
 from pipeline import config
-
-# Generation usually takes a few seconds; allow for provider retries before giving up.
-_REQUEST_TIMEOUT_SECONDS = 60.0
-
-
-class ApiError(Exception):
-    """A failed `/ask` call, carrying a Turkish message that is safe to show."""
-
-
-def _error_detail(response: httpx.Response) -> str:
-    """Return the API's own error message, or a generic one if it has none."""
-    try:
-        detail = response.json().get("detail")
-    except (ValueError, AttributeError):
-        detail = None
-    # FastAPI sends a list for validation errors; only plain strings are user-readable.
-    if isinstance(detail, str):
-        return detail
-    return f"API beklenmeyen bir yanıt döndürdü (HTTP {response.status_code})."
-
-
-def ask_api(question: str) -> dict:
-    """Send a question to the InsuranceIQ API and return the parsed response.
-
-    Args:
-        question: The user's question.
-
-    Returns:
-        The decoded `/ask` JSON response.
-
-    Raises:
-        ApiError: If the API is unreachable, times out, or returns an error status.
-    """
-    try:
-        response = httpx.post(
-            f"{config.API_BASE_URL}/ask",
-            json={"question": question},
-            timeout=_REQUEST_TIMEOUT_SECONDS,
-        )
-    except httpx.TimeoutException as exc:
-        raise ApiError("Yanıt zaman aşımına uğradı. Lütfen tekrar deneyin.") from exc
-    except httpx.HTTPError as exc:
-        raise ApiError("API'ye ulaşılamıyor. Servisin çalıştığından emin olun.") from exc
-
-    if response.status_code != httpx.codes.OK:
-        raise ApiError(_error_detail(response))
-    return response.json()
-
+from ui import monitoring
+from ui.api_client import ApiError, ask_api, send_feedback
 
 def render_result(result: dict) -> None:
     """Show one answer, keeping refusals and uncited answers visibly distinct.
@@ -88,6 +41,37 @@ def render_result(result: dict) -> None:
         st.markdown(f"- **{citation['document']} {citation['article_id']}**{title}")
 
 
+def _vote(request_id: str, helpful: bool) -> None:
+    """Send a vote; runs before the page reruns, so the page already shows its outcome."""
+    try:
+        send_feedback(request_id, helpful)
+    except ApiError as exc:
+        st.session_state["vote_error"] = str(exc)
+    else:
+        st.session_state["voted_for"] = request_id
+
+
+def render_feedback(request_id: str | None) -> None:
+    """Ask whether the answer helped, once per answer.
+
+    Args:
+        request_id: The id from `/ask`; None if the request was not logged, in which case
+            there is nothing to attach a vote to.
+    """
+    if request_id is None:
+        return
+    if st.session_state.get("voted_for") == request_id:
+        st.caption("Geri bildiriminiz kaydedildi, teşekkürler.")
+        return
+
+    st.caption("Bu yanıt yararlı oldu mu?")
+    yes, no, _ = st.columns([1, 1, 3])
+    yes.button("Yararlı", on_click=_vote, args=(request_id, True), use_container_width=True)
+    no.button("Yararsız", on_click=_vote, args=(request_id, False), use_container_width=True)
+    if error := st.session_state.pop("vote_error", None):
+        st.error(error)
+
+
 def render() -> None:
     """Render the Streamlit Q&A page (title, input, answer + citations)."""
     st.set_page_config(page_title="InsuranceIQ", page_icon="📄")
@@ -105,20 +89,33 @@ def render() -> None:
         )
         submitted = st.form_submit_button("Sor")
 
-    if not submitted:
-        return
-    if not question.strip():
-        st.warning("Lütfen bir soru girin.")
-        return
+    if submitted:
+        st.session_state.pop("result", None)
+        if not question.strip():
+            st.warning("Lütfen bir soru girin.")
+            return
+        try:
+            with st.spinner("Belgeler inceleniyor…"):
+                st.session_state["result"] = ask_api(question)
+        except ApiError as exc:
+            st.error(str(exc))
+            return
 
-    try:
-        with st.spinner("Belgeler inceleniyor…"):
-            result = ask_api(question)
-    except ApiError as exc:
-        st.error(str(exc))
-        return
-    render_result(result)
+    # Kept in the session because pressing a feedback button reruns the whole page.
+    result = st.session_state.get("result")
+    if result:
+        render_result(result)
+        render_feedback(result.get("request_id"))
+
+
+def main() -> None:
+    """Run the page chosen in the sidebar."""
+    ask_page = st.Page(render, title="Soru sor", icon="📄", default=True)
+    monitoring_page = st.Page(
+        monitoring.render, title="İzleme paneli", icon="📊", url_path="izleme"
+    )
+    st.navigation([ask_page, monitoring_page]).run()
 
 
 if __name__ == "__main__":
-    render()
+    main()

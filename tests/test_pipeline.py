@@ -14,6 +14,7 @@ import logging
 import pytest
 from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
+from langchain_core.messages import AIMessage
 
 from pipeline import config
 from pipeline.ingest import build_faiss_index, chunk_by_articles, persist_index
@@ -437,7 +438,7 @@ def test_context_builder_token_budget_truncates_but_keeps_top() -> None:
 def _fake_model(mocker, content: str):
     """Return a stand-in chat model whose ``invoke`` yields ``content`` (no network)."""
     model = mocker.Mock(name="ChatModel")
-    model.invoke.return_value = mocker.Mock(content=content)
+    model.invoke.return_value = AIMessage(content=content)
     return model
 
 
@@ -1046,7 +1047,8 @@ def test_evaluate_item_uses_judge_verdict_when_enabled(mocker) -> None:
 
     assert res.answer_correct is True
     assert res.answer_match_tier == "llm_judge"
-    judge_model.assert_called_once()
+    assert res.faithful is True
+    assert judge_model.call_count == 2  # correctness + faithfulness
 
 
 def test_evaluate_item_judge_fallback_records_fallback_tier(mocker) -> None:

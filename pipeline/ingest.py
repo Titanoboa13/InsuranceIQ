@@ -5,11 +5,10 @@ structure-aware chunk (ADR-1, preserving article boundaries) → embed with Gemi
 → write a persisted FAISS index with metadata, and emit a machine-readable
 `business_rules.json`.
 
-THIS FILE currently implements ONLY the offline text→chunks stage: load → clean →
-structure-aware chunk into LangChain ``Document`` objects. The embedding / FAISS /
-business-rules stages are intentionally left as deferred stubs (incremental
-delivery, CLAUDE.md Section 10). No Gemini and no FAISS calls happen here, so this
-stage runs fully offline and is unit-testable without network or API keys (ADR-4).
+The file has two stages. Text → chunks (load, clean, structure-aware chunk) and the
+business rules derived from the chunks run fully offline, so they are unit-testable
+without network or API keys (ADR-4) and can be inspected with ``--preview``. Chunks →
+index makes real Gemini embedding calls, through :mod:`pipeline.embeddings` only.
 
 Why structure-aware chunking matters (ADR-1): SEDDK Genel Şartlar are organised by
 articles. Naive fixed-size splitting cuts an article mid-sentence and destroys its
@@ -48,8 +47,10 @@ except ImportError:  # pragma: no cover - import-path compatibility shim
     from langchain.text_splitter import RecursiveCharacterTextSplitter
 
 from pipeline import config
+from pipeline.business_rules import write_rules
 from pipeline.config import FAISS_INDEX_PATH
 from pipeline.embeddings import get_embeddings
+from pipeline.text_utils import CONTINUATION_SUFFIX
 from pipeline.vector_store import build_store
 
 logger = logging.getLogger(__name__)
@@ -84,12 +85,21 @@ _SECTION_RE = re.compile(rf"^([{_UPPER}])\s*[-–—.]\s+([{_UPPER}].*)$")
 # avoids matching in-text references such as "Madde 5'e göre".
 _MADDE_RE = re.compile(rf"^(MADDE|Madde)\s+(\d+)(?![\d’'])\s*[-–—.]?\s*(.*)$")
 
+# The health policy prints each article's heading on the line ABOVE "Madde n". Such a line
+# is short, has no digits or closing punctuation, and capitalises every longer word.
+_MAX_HEADING_CHARS = 90
+_HEADING_RE = re.compile(rf"^[{_UPPER}][^\d.;:!?]*[^\d.,;:!?\s]$")
+
 # Clause heading on a line of its own, e.g. "Dahili Su Klozu". The fire policy prints all
 # its optional clauses, unnumbered, under article C.11. The last one is a clause as well
 # but its heading lacks the word, so it is listed by name.
 _CLAUSE_RE = re.compile(
     rf"^(?:[{_UPPER}][\w ,]{{2,60}} Klozu|Yangın Ve İnfilak Mali Sorumluluğu)$"
 )
+
+# Annex heading, e.g. "Ek 1: DEĞER KAYBI ..." or "Ek:6 Tazminat Ödemelerinde ...". The colon
+# is required, so in-text references ("Ek-2 ve Ek-3 uyarınca") are not headings.
+_ANNEX_RE = re.compile(rf"^Ek(?:\s*:\s*(\d+)|\s+(\d+)\s*:)\s*([{_UPPER}].*)$")
 
 # Page furniture: standalone page numbers ("12", "- 12 -", "3/15", "Sayfa 4").
 _PAGE_NUM_RE = re.compile(
@@ -125,7 +135,7 @@ def _top_article_id(match: re.Match[str]) -> str:
 
 
 def _is_boundary_line(line: str) -> bool:
-    """Return True when a line starts a structural unit (section / article / clause).
+    """Return True when a line starts a structural unit (section / article / clause / annex).
 
     Used by the paragraph reflow so structural headers are never glued onto the
     body text around them, and by nothing that mutates the line — it is a pure
@@ -136,7 +146,36 @@ def _is_boundary_line(line: str) -> bool:
         or _SECTION_RE.match(line)
         or _MADDE_RE.match(line)
         or _CLAUSE_RE.match(line)
+        or _ANNEX_RE.match(line)
     )
+
+
+def _is_heading_line(line: str) -> bool:
+    """Return True if a line looks like a printed heading rather than wrapped prose."""
+    return (
+        len(line) <= _MAX_HEADING_CHARS
+        and bool(_HEADING_RE.match(line))
+        and not _is_boundary_line(line)
+        and all(word[0].isupper() for word in re.findall(r"\w{4,}", line))
+    )
+
+
+def _headings_above_articles(lines: list[str]) -> set[int]:
+    """Find the lines that are headings printed directly above a "Madde n" line.
+
+    Without this they are merged into the end of the previous article, which then carries
+    the next article's subject while the article itself has no title to cite.
+    """
+    found: set[int] = set()
+    for index, line in enumerate(lines):
+        if not _MADDE_RE.match(line):
+            continue
+        above = index - 1
+        while above >= 0 and (not lines[above] or _is_heading_line(lines[above])):
+            if lines[above]:
+                found.add(above)
+            above -= 1
+    return found
 
 
 def load_pdf_text(pdf_path: Path) -> str:
@@ -188,11 +227,12 @@ def _reflow(lines: list[str]) -> str:
             out.append(buffer.strip())
         buffer = ""
 
-    for s in lines:
+    headings = _headings_above_articles(lines)
+    for index, s in enumerate(lines):
         if s == "":
             flush()  # blank line == paragraph break
             continue
-        if _is_boundary_line(s):
+        if index in headings or _is_boundary_line(s):
             flush()
             out.append(s)  # header stays on its own line
             continue
@@ -297,7 +337,8 @@ def detect_scheme(text: str) -> str:
     We count line-start markers of each kind; ``madde`` wins only when MADDE
     markers are present and outnumber lettered-article markers. This prevents a
     stray reference in a lettered document from flipping the scheme, and vice
-    versa.
+    versa. Annexes are ignored because they number their content independently: the
+    traffic annexes contain both "Madde n" items and part codes that look like articles.
 
     Args:
         text: Cleaned document text.
@@ -311,6 +352,8 @@ def detect_scheme(text: str) -> str:
         s = raw_line.strip()
         if not s:
             continue
+        if _ANNEX_RE.match(s):
+            break
         if _MADDE_RE.match(s):
             madde += 1
         elif _LETTERED_ARTICLE_RE.match(s):
@@ -328,6 +371,7 @@ def _emit_documents(
     document_name: str,
     document_type: str,
     clause: str | None = None,
+    repeat_heading: str | None = None,
 ) -> list[Document]:
     """Turn one assembled article (lead-in + header + body) into one or more Documents.
 
@@ -353,9 +397,10 @@ def _emit_documents(
         body: Body/sub-article lines following the header.
         document_name: Source name for metadata.
         document_type: Domain label for metadata.
-        clause: Clause name when this unit is a clause of the article. It is repeated at
-            the top of every later slice; otherwise a slice listing what is covered does
-            not say which clause it belongs to, and the generator cannot use it.
+        clause: Clause name when this unit is a clause of the article (metadata only).
+        repeat_heading: Heading repeated at the top of every later slice, used for clauses
+            and annexes; otherwise a slice listing what is covered (or a table row) does
+            not say what it belongs to, and the generator cannot use it.
 
     Returns:
         One Document if the article fits ``CHUNK_SIZE``, else N part-indexed Documents.
@@ -380,7 +425,7 @@ def _emit_documents(
     rest = body[1:]
     split_input = front if not rest else front + "\n" + "\n".join(rest)
 
-    slice_heading = f"{clause} (devamı)\n" if clause else ""
+    slice_heading = f"{repeat_heading}{CONTINUATION_SUFFIX}\n" if repeat_heading else ""
     splitter = RecursiveCharacterTextSplitter(
         chunk_size=config.CHUNK_SIZE - len(slice_heading),
         chunk_overlap=config.CHUNK_OVERLAP,
@@ -424,6 +469,10 @@ def chunk_by_articles(text: str, document_name: str, document_type: str) -> list
       Deeper sub-numbering (``A.5.2``, ``B.3.3.2.1``) and digit-led sub-items
       (``2.1-``, ``1.1-``) NEVER start a new chunk; they stay inside the parent.
     * madde scheme — every ``MADDE``/``Madde n`` marker.
+    * annexes (either scheme) — each "Ek n" heading opens one unit with the id ``Ek n``
+      that runs to the next annex. Nothing inside an annex opens an article: the traffic
+      annexes list car parts under codes such as "A.5", which would otherwise be indexed,
+      and cited, as article A.5.
 
     The header line and every following line up to the NEXT top-level boundary live
     in the SAME chunk. Text that is not itself an article — the document title and
@@ -443,27 +492,54 @@ def chunk_by_articles(text: str, document_name: str, document_type: str) -> list
         text gives clauses no number to cite.
     """
     scheme = detect_scheme(text)
+    lines = [line.strip() for line in text.split("\n") if line.strip()]
+    # Headings above most articles mean the document titles its articles that way. Hayat
+    # prints only chapter names there, and its article titles follow "MADDE n".
+    article_count = sum(1 for line in lines if _MADDE_RE.match(line))
+    titles_above = len(_headings_above_articles(lines)) * 2 > article_count
     articles: list[dict[str, object]] = []
     carry: list[str] = []  # lead-in text awaiting the next real article boundary
     current: dict[str, object] | None = None
     current_top: str | None = None
+    in_annex = False
 
     def open_article(article_id: str, title: str, header: str) -> None:
         """Start a new article, folding any pending lead-in (carry) into it."""
         nonlocal current, carry
-        current = {"id": article_id, "title": title, "lead": list(carry), "header": header, "body": []}
+        current = {
+            "id": article_id,
+            "title": title,
+            "lead": list(carry),
+            "header": header,
+            "body": [],
+            "annex": in_annex,
+        }
         carry = []
         articles.append(current)
 
-    for raw_line in text.split("\n"):
-        s = raw_line.strip()
-        if not s:
+    for s in lines:
+        annex = _ANNEX_RE.match(s)
+        if annex:
+            in_annex = True
+            open_article(f"Ek {annex.group(1) or annex.group(2)}", annex.group(3).strip(), s)
+            continue
+        if in_annex:
+            current["body"].append(s)  # type: ignore[index] - set by the annex heading
             continue
 
         if scheme == "madde":
             madde = _MADDE_RE.match(s)
             if madde:
+                # Headings above belong to this article, not to the end of the last one.
+                body: list[str] = current["body"] if current else []  # type: ignore[assignment]
+                while body and _is_heading_line(body[-1]):
+                    carry.insert(0, body.pop())
                 title = madde.group(3).strip().lstrip("-–—.: )").strip()
+                if titles_above:
+                    # The rest of the line is the first sentence, not a title. The document
+                    # name above article 1 is not one either.
+                    heading = carry[-1] if carry else ""
+                    title = "" if heading.endswith("Genel Şartları") else heading
                 open_article(f"Madde {madde.group(2)}", title, s)
                 current_top = None
                 continue
@@ -501,6 +577,7 @@ def chunk_by_articles(text: str, document_name: str, document_type: str) -> list
     for art in articles:
         own_body, clauses = _split_clauses(art["body"])  # type: ignore[arg-type]
         units = [(art["lead"], art["header"], own_body, None)]
+        annex_heading = art["header"] if art["annex"] else None
         units += [([], name, lines, name) for name, lines in clauses]
         for lead, header, body, clause in units:
             results.extend(
@@ -514,6 +591,7 @@ def chunk_by_articles(text: str, document_name: str, document_type: str) -> list
                     document_name,
                     document_type,
                     clause,
+                    clause or annex_heading,  # type: ignore[arg-type]
                 )
             )
     return results
@@ -629,8 +707,9 @@ def persist_index(index: FAISS, path: Path = FAISS_INDEX_PATH) -> None:
 
 
 def ingest(rebuild: bool = False) -> None:
-    """Run the full embed→index→persist stage, idempotently and cost-aware.
+    """Write the business rules, then build and persist the index, idempotently.
 
+    The rules are rewritten on every run: they cost nothing and must match the PDFs.
     Embedding calls cost money and quota, so we refuse to silently rebuild: if an
     index already exists (an ``index.faiss`` file is present) and ``rebuild`` is
     False, we log and return WITHOUT making any API call. ``--rebuild`` forces a
@@ -639,12 +718,14 @@ def ingest(rebuild: bool = False) -> None:
     Args:
         rebuild: When True, rebuild even if an index already exists on disk.
     """
+    documents = build_chunks_from_pdfs()
+    if documents:
+        write_rules(documents, config.BUSINESS_RULES_PATH)
+
     index_file = FAISS_INDEX_PATH / "index.faiss"
     if index_file.exists() and not rebuild:
         logger.info("Index already exists; use --rebuild to force.")
         return
-
-    documents = build_chunks_from_pdfs()
     if not documents:
         logger.warning("No chunks produced (no PDFs found); nothing to index.")
         return
@@ -660,11 +741,6 @@ def ingest(rebuild: bool = False) -> None:
         index.index.ntotal,
         FAISS_INDEX_PATH,
     )
-
-
-def emit_business_rules(chunks: list[Document]) -> None:
-    """Write key insurance rules to `business_rules.json` (deferred to the next step)."""
-    raise NotImplementedError("Business-rules stage is implemented in a later ingestion step.")
 
 
 def _preview() -> None:

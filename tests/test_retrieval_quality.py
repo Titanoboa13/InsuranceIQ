@@ -23,7 +23,7 @@ from pipeline.guardrails import (
     map_label_citations,
     strip_fabricated_citations,
 )
-from pipeline.ingest import build_faiss_index, chunk_by_articles, persist_index
+from pipeline.ingest import build_faiss_index, chunk_by_articles, clean_text, persist_index
 from pipeline.retriever import retrieve
 from pipeline.vector_store import StaleIndexError, build_store, open_store
 
@@ -103,6 +103,60 @@ def test_each_clause_is_chunked_on_its_own_and_every_slice_names_it() -> None:
     assert all(c.metadata["clause"] == "Dahili Su Klozu" for c in water)
     assert all(c.page_content.startswith("Dahili Su Klozu") for c in water)
     assert all(len(c.page_content) <= config.CHUNK_SIZE for c in water)
+
+
+def test_annex_part_codes_are_not_indexed_as_articles() -> None:
+    parts = "\n".join(f"A.{i}\nSağ ön podya sacı 2,00 0,50" for i in range(1, 60))
+    text = (
+        "A.5. Kapsama Giren Teminat Türleri\nTeminat metni.\n"
+        "Ek 1: DEĞER KAYBI HESAPLAMASI\nMadde 1 - (1) Rapor ile hesaplanır.\n"
+        f"{parts}\n"
+        "Ek-2 ve Ek-3 uyarınca hesaplanır.\n"
+        "Ek:6 Tazminat Ödemelerinde İstenilecek Belgeler\nA) Araç Hasarları\n"
+    )
+
+    chunks = chunk_by_articles(text, "trafik", "Trafik")
+
+    assert [c.metadata["article_id"] for c in chunks if "Teminat metni" in c.page_content] == ["A.5"]
+    assert {c.metadata["article_id"] for c in chunks} == {"A.5", "Ek 1", "Ek 6"}
+    annex = [c for c in chunks if c.metadata["article_id"] == "Ek 1"]
+    assert len(annex) > 1
+    assert all(c.page_content.startswith("Ek 1: DEĞER KAYBI") for c in annex)
+    assert all(len(c.page_content) <= config.CHUNK_SIZE for c in annex)
+
+
+def test_heading_above_an_article_titles_that_article_not_the_previous_one() -> None:
+    raw = (
+        "Sağlık Sigortası Genel Şartları\n"
+        "Madde 1- İşbu sigorta tedavi masraflarını temin\neder.\n"
+        "Yetkili Mahkeme\n"
+        "Madde 2- Davalar ticaret mahkemesinde\ngörülür. Bu Mahkeme Kesin Yetkilidir\n"
+        "Zaman Aşımı\n\n"
+        "Madde 3- İstemler iki yılda zaman aşımına uğrar.\n"
+    )
+
+    chunks = chunk_by_articles(clean_text(raw), "saglik", "Sağlık")
+
+    assert [c.metadata["title"] for c in chunks] == ["", "Yetkili Mahkeme", "Zaman Aşımı"]
+    assert "Zaman Aşımı" not in chunks[1].page_content
+    assert chunks[2].page_content.startswith("Zaman Aşımı\nMadde 3-")
+
+
+def test_chapter_names_do_not_replace_titles_printed_on_the_article_line() -> None:
+    raw = (
+        "MADDE 1 – Amaç\n(1) Amaç metni.\nMADDE 2 – Dayanak\n(1) Dayanak metni.\n"
+        "MADDE 3 – Tanımlar\n(1) Tanım metni.\n"
+        "İKİNCİ BÖLÜM\nSigorta Ettirenin Hakları\nMADDE 4 - Cayma hakkı\n(1) Cayma metni.\n"
+        "MADDE 5 - Prim\n(1) Prim metni.\n"
+    )
+
+    chunks = chunk_by_articles(clean_text(raw), "hayat", "Hayat")
+
+    assert [c.metadata["title"] for c in chunks] == [
+        "Amaç", "Dayanak", "Tanımlar", "Cayma hakkı", "Prim"
+    ]
+    assert "İKİNCİ BÖLÜM" in chunks[3].page_content
+    assert "İKİNCİ BÖLÜM" not in chunks[2].page_content
 
 
 # --- Cosine index --------------------------------------------------------------------
@@ -208,6 +262,15 @@ def test_message_text_accepts_every_reply_shape(content, expected) -> None:
 )
 def test_strip_fabricated_citations(answer, expected) -> None:
     assert strip_fabricated_citations(answer, _bundle(("Konut", "C.11"))) == expected
+
+
+def test_annex_citations_are_checked_like_article_citations() -> None:
+    bundle = _bundle(("Trafik", "Ek 2"))
+
+    answer = strip_fabricated_citations("Evet (Trafik Ek 2 Madde 5, Trafik Ek 3).", bundle)
+
+    assert answer == "Evet (Trafik Ek 2 Madde 5)."
+    assert extract_cited_sources(answer, bundle) == bundle.sources
 
 
 def test_answer_with_only_a_fabricated_citation_has_no_sources() -> None:
