@@ -39,7 +39,7 @@ This is a portfolio project built under an incremental-delivery rule (see
 | Web UI (`web/`, Next.js + TypeScript) | **Implemented** — streamed answers; every citation opens the official article text; served by the API |
 | Streamlit (`ui/app.py`) | **Implemented** — internal tool: a plain Q&A page and the monitoring page |
 | Monitoring (`pipeline/request_log.py`, `ui/monitoring.py`) | **Implemented** — latency, refusals, cost, most cited articles and votes; question text is never stored |
-| Unit tests (`tests/`) | **Implemented** — 431 Python and 24 web tests, all offline/mocked, run by GitHub Actions on every push |
+| Unit tests (`tests/`) | **Implemented** — 432 Python and 24 web tests, all offline/mocked, run by GitHub Actions on every push |
 | Docker setup (`Dockerfile`, `docker-compose.yml`) | **Implemented** — `docker compose up` verified with a prebuilt index: a cited answer and an out-of-scope refusal |
 | Public deployment (`render.yaml`) | **Prepared, not live yet** — the container was tested locally under the limits of a free plan (512 MB, 0.1 CPU) |
 | AI-SDLC test generator (`sdlc/test_generator.py`) | **Implemented** — example output, reviewed by hand, in `tests/generated/` |
@@ -275,20 +275,33 @@ are not comparable.
 
 ### Retrieval experiments
 
-Settings were chosen on the 34 tuning questions and then checked once on the 46 held-out ones.
+Candidates were picked on the 34 tuning questions and then checked on the 46 held-out ones.
 *Evidence* is the share of sentences behind the expected answers that reached the prompt whole.
+Everything here uses a similarity threshold of 0.65.
 
-| Questions | Setting (k = 8, threshold 0.65) | Recall | Evidence | Context tokens |
+| Questions | Setting | Recall | Evidence | Context tokens |
 |---|---|---|---|---|
-| Tuning | vector search, articles cut between words *(current)* | 1.000 | 0.962 | 1530 |
-| Tuning | hybrid search, articles cut at sentence ends | 1.000 | 1.000 | 1543 |
-| Held-out | vector search, articles cut between words *(current)* | **0.961** | **0.934** | 1700 |
-| Held-out | hybrid search, articles cut at sentence ends | 0.908 | 0.882 | 1650 |
-| Held-out | hybrid search, articles cut between words | 0.882 | 0.855 | 1754 |
+| Tuning | vector search, 1000-character chunks, k = 8 *(current)* | 1.000 | 0.962 | 1530 |
+| Tuning | the same with k = 10 | 1.000 | 1.000 | 1905 |
+| Tuning | 1500-character chunks | 1.000 | 1.000 | 2031 |
+| Tuning | hybrid search, cut at sentence ends | 1.000 | 1.000 | 1543 |
+| Held-out | vector search, 1000-character chunks, k = 8 *(current)* | **0.961** | **0.934** | 1700 |
+| Held-out | the same with k = 10 | 0.961 | 0.934 | 2066 |
+| Held-out | 1500-character chunks | 0.961 | 0.961 | 2220 |
+| Held-out | hybrid search, cut at sentence ends | 0.908 | 0.882 | 1650 |
+| Held-out | hybrid search, cut between words | 0.882 | 0.855 | 1754 |
 
-The combination that looked perfect on the tuning questions did worse on questions it had not
-seen, so the defaults did not change. The gaps are two or three questions: enough to reject a
-change, not enough to claim that hybrid search is worse in general.
+- *Hybrid search looked perfect on the tuning questions and lost on questions it had not seen.*
+  The gap is two or three questions: enough to reject the change, not enough to claim that
+  hybrid search is worse in general.
+- *Longer chunks are the one promising change.* They recovered the decisive sentence of one more
+  held-out question (31), and not merely by sending more text, since k = 10 did not. They also
+  let one more off-topic question through to the LLM (5 of 8 instead of 4). One question is too
+  little to change a default on, and new chunks mean new answers, so this waits for a full
+  evaluation of the answers.
+- *Reranking* (`RERANK`) is implemented but has not been measured yet, so it stays off.
+- The held-out questions have now been used to compare several settings. Each further look makes
+  them a little less independent, so the next round of tuning needs new questions.
 
 ---
 
@@ -402,8 +415,9 @@ docker compose run --rm api python -m pipeline.ingest   # only if data/faiss_ind
 docker compose up
 ```
 
-Open the web UI at <http://localhost:8000> and the monitoring page at
-<http://localhost:8501/izleme>, or call the API directly (interactive docs at
+Open the web UI at <http://localhost:8000>. The monitoring page is the second entry in the
+sidebar at <http://localhost:8501> (opened directly as the very first page after a start,
+Streamlit shows a harmless "Page not found" message over it). Or call the API directly (interactive docs at
 <http://localhost:8000/docs>):
 
 ```bash
@@ -452,7 +466,7 @@ overridable via `.env`.
 | Tests | Pytest 8.3.3 + pytest-mock; Vitest + Testing Library |
 | Config | python-dotenv, Pydantic v2 |
 
-**Testing.** All **431 Python and 24 web tests** are offline and mocked — every Gemini call is
+**Testing.** All **432 Python and 24 web tests** are offline and mocked — every Gemini call is
 stubbed, so `pytest` passes from a fresh checkout with **no network and no API key**.
 The tests cover the deterministic, pure surfaces: structure-aware chunking (article
 boundaries preserved, dual-scheme detection), retriever output shape/metadata, context

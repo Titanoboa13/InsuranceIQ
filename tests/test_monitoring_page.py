@@ -137,3 +137,9 @@ def test_failed_vote_is_reported_and_can_be_retried(mocker) -> None:
 
     assert page.error[0].value == "Değerlendirilecek yanıt bulunamadı."
     assert len(page.button) == 3
+
+
+def test_count_axes_show_each_whole_number_once() -> None:
+    assert monitoring.count_ticks(1) == [0, 1]
+    assert monitoring.count_ticks(2) == [0, 1, 2]
+    assert monitoring.count_ticks(10) == [0, 3, 6, 9]
