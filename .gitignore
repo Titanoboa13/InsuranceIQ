@@ -9,6 +9,7 @@ data/faiss_index/
 data/raw_pdfs/
 data/business_rules.json
 data/embedding_cache.sqlite3*
+data/index_bundle.zip
 
 # --- Usage log of a running API ---
 data/request_log.sqlite3*

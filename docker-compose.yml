@@ -1,4 +1,5 @@
-# InsuranceIQ — local runtime: API + demo UI.
+# InsuranceIQ — local runtime: API with the web UI (port 8000), and the Streamlit tool with the
+# monitoring page (port 8501).
 # Both services share one image; the FAISS index must be built first (see README).
 services:
   api:

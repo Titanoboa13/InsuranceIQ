@@ -19,7 +19,8 @@ import math
 import queue
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import asynccontextmanager
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
@@ -32,6 +33,7 @@ from pipeline import config, request_log
 from pipeline.articles import read_article
 from pipeline.generator import GeneratedAnswer
 from pipeline.guardrails import answer_with_guardrails
+from pipeline.index_bundle import fetch_index_if_missing
 from pipeline.vector_store import StaleIndexError
 
 logger = logging.getLogger(__name__)
@@ -53,10 +55,19 @@ _LIMIT_DETAIL = "Bu demo için soru sınırına ulaşıldı. Yaklaşık {minutes
 _UNKNOWN_ARTICLE_DETAIL = "Böyle bir madde bulunamadı."
 _UNKNOWN_REQUEST_DETAIL = "Değerlendirilecek yanıt bulunamadı."
 
+
+@asynccontextmanager
+async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
+    """Fetch the index before the first request; a failure stops the server visibly."""
+    fetch_index_if_missing()
+    yield
+
+
 app = FastAPI(
     title="InsuranceIQ API",
     description="Grounded RAG Q&A over SEDDK Turkish insurance general conditions.",
     version="0.1.0",
+    lifespan=_lifespan,
 )
 
 

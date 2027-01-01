@@ -1,0 +1,25 @@
+# Render blueprint for the public demo: one free container that serves the API and the web UI.
+# In the Render dashboard: New > Blueprint > this repository. Render then asks for the values
+# marked `sync: false`; they are stored there and never in this file.
+services:
+  - type: web
+    name: insuranceiq
+    runtime: docker
+    plan: free
+    region: frankfurt
+    healthCheckPath: /health
+    envVars:
+      - key: GEMINI_API_KEY
+        sync: false
+      # Output of `python -m pipeline.index_bundle`, and the address the archive was uploaded to.
+      - key: INDEX_URL
+        sync: false
+      - key: INDEX_SHA256
+        sync: false
+      # All visitors share one free Gemini quota.
+      - key: QUESTIONS_PER_VISITOR_HOUR
+        value: "10"
+      - key: QUESTIONS_PER_DAY
+        value: "200"
+      - key: TRUST_PROXY_HEADERS
+        value: "true"

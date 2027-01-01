@@ -52,6 +52,12 @@ RAW_PDFS_PATH: Path = PROJECT_ROOT / _get_str("RAW_PDFS_PATH", "data/raw_pdfs")
 # Persisted FAISS index — a build artifact, NOT source (ADR-5). Gitignored.
 FAISS_INDEX_PATH: Path = PROJECT_ROOT / _get_str("FAISS_INDEX_PATH", "data/faiss_index")
 
+# Where a server without an index downloads it from, and the SHA-256 it must have (see
+# pipeline/index_bundle.py). Empty for local use.
+INDEX_URL: str = _get_str("INDEX_URL", "")
+INDEX_SHA256: str = _get_str("INDEX_SHA256", "")
+INDEX_BUNDLE_PATH: Path = PROJECT_ROOT / "data" / "index_bundle.zip"
+
 # Machine-readable insurance rules emitted by ingestion (Module 1).
 BUSINESS_RULES_PATH: Path = PROJECT_ROOT / _get_str(
     "BUSINESS_RULES_PATH", "data/business_rules.json"
@@ -69,7 +75,9 @@ REQUEST_LOG_PATH: Path = PROJECT_ROOT / _get_str(
 
 # --- Gemini models -----------------------------------------------------------
 # Same provider for embeddings + generation simplifies ops (CLAUDE.md Section 3).
-GEMINI_API_KEY: str = _get_str("GEMINI_API_KEY", "")
+# Quotes are stripped because `docker run --env-file` and hosting dashboards keep them as part
+# of the value, and the provider then rejects the key.
+GEMINI_API_KEY: str = _get_str("GEMINI_API_KEY", "").strip().strip("\"'")
 
 # current stable Gemini embedding model (text-embedding-004 was deprecated
 # 2026-01-14); strong multilingual coverage incl. Turkish; 2048-token max input,

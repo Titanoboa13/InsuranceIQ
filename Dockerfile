@@ -1,4 +1,14 @@
-# InsuranceIQ — base image shared by the API and UI services.
+# InsuranceIQ — one image for the API (which also serves the web UI) and the Streamlit tool.
+
+# --- Web UI: static files, so Node is needed only while building ---
+FROM node:24-slim AS web
+WORKDIR /web
+COPY web/package.json web/package-lock.json ./
+RUN npm ci
+COPY web/ ./
+RUN npm run build
+
+# --- Runtime ---
 FROM python:3.11-slim
 
 # Keep Python lean and unbuffered for readable container logs.
@@ -13,6 +23,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 # Copy the application source (.dockerignore keeps .env and data/ out of the image).
 COPY . .
+COPY --from=web /web/out web/out
 
-# Default command is overridden per-service in docker-compose.yml.
-CMD ["python", "-m", "pipeline.ingest"]
+# Hosting platforms announce the port to listen on in PORT.
+CMD ["sh", "-c", "exec uvicorn api.main:app --host 0.0.0.0 --port ${PORT:-8000}"]

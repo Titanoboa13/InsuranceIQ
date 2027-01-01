@@ -13,8 +13,10 @@ core value proposition, not a feature bolted on at the end. Answers are produced
 Turkish; the engineering, configuration, and evaluation are documented in English for
 review.
 
+![Asking a question and opening the cited article](assets/demo.gif)
+
 **Domains covered:** Kasko, Konut/Yangın, Sağlık, Trafik (Zorunlu Mali Sorumluluk),
-Hayat — a corpus of **377 article-aware chunks** across the five document families.
+Hayat — a corpus of **308 article-aware chunks** across the five document families.
 
 > Informational only — not binding legal or financial advice. The system never
 > presents itself as an agent of an insurer or of SEDDK.
@@ -31,12 +33,15 @@ This is a portfolio project built under an incremental-delivery rule (see
 | Ingestion → chunking → FAISS index (`pipeline/ingest.py`) | **Implemented** |
 | Machine-readable rules (`pipeline/business_rules.py`) | **Implemented** — ingestion writes `data/business_rules.json` |
 | Retrieval, context building, generation, guardrails (`pipeline/*`) | **Implemented** — working end-to-end via `answer_with_guardrails` |
-| Hybrid search (`pipeline/keyword_search.py`) | **Implemented, off by default** — not yet shown to beat vector search on the evaluation set |
+| Hybrid search (`pipeline/keyword_search.py`), reranking (`pipeline/reranker.py`) | **Implemented, off by default** — hybrid search lost to plain vector search on the held-out questions (see [Retrieval experiments](#retrieval-experiments)) |
 | Evaluation pipeline (`pipeline/evaluator.py`) | **Implemented** — results below are real runs |
-| FastAPI (`api/main.py`) and Streamlit UI (`ui/app.py`) | **Implemented** — `/ask`, `/health`, and a Q&A page with citations and a helpful / not helpful vote |
+| FastAPI (`api/main.py`) | **Implemented** — `/ask`, `/ask/stream`, `/articles`, `/feedback`, `/metrics`, `/health`, optional question limits |
+| Web UI (`web/`, Next.js + TypeScript) | **Implemented** — streamed answers; every citation opens the official article text; served by the API |
+| Streamlit (`ui/app.py`) | **Implemented** — internal tool: a plain Q&A page and the monitoring page |
 | Monitoring (`pipeline/request_log.py`, `ui/monitoring.py`) | **Implemented** — latency, refusals, cost, most cited articles and votes; question text is never stored |
-| Unit tests (`tests/`) | **Implemented** — 392 tests, all offline/mocked, run by GitHub Actions on every push |
-| Docker setup (`Dockerfile`, `docker-compose.yml`) | **Implemented** — `docker compose up` verified with a prebuilt index: a cited answer and an out-of-scope refusal, through both the API and the UI |
+| Unit tests (`tests/`) | **Implemented** — 430 Python and 24 web tests, all offline/mocked, run by GitHub Actions on every push |
+| Docker setup (`Dockerfile`, `docker-compose.yml`) | **Implemented** — `docker compose up` verified with a prebuilt index: a cited answer and an out-of-scope refusal |
+| Public deployment (`render.yaml`) | **Prepared, not live yet** — the container was tested locally under the limits of a free plan (512 MB, 0.1 CPU) |
 | AI-SDLC test generator (`sdlc/test_generator.py`) | **Implemented** — example output, reviewed by hand, in `tests/generated/` |
 
 The live Q&A path is the **guardrails entrypoint** (`pipeline.guardrails.answer_with_guardrails`).
@@ -68,6 +73,7 @@ ASK (online, pipeline/guardrails.answer_with_guardrails)
             embed query → cosine score for every chunk
             → drop hits below the similarity threshold
             → optional: fuse with a keyword (BM25) ranking (HYBRID_SEARCH)
+            → optional: LLM reranking of the best candidates (RERANK)
             → diverse top-k (max 3 chunks per article or clause; per domain for comparisons)
            └─ CONTEXT BUILDER (pipeline/context_builder.py)
                 group by article → [Kaynak N] blocks, 1:1 with sources, token-budgeted
@@ -77,7 +83,7 @@ ASK (online, pipeline/guardrails.answer_with_guardrails)
                    └─ OUTPUT GUARDRAIL (pipeline/guardrails.py)
                         citation normalization → cited-source extraction
                         → two-signal grounding backstop → mandatory disclaimer
-                       └─ answer + citations
+                       └─ answer + citations  → JSON, or streamed: draft … → checked answer
 
 EVALUATE (offline, pipeline/evaluator.py)
   80-item ground truth (34 tuning + 46 held-out) → refusal acc · answer acc · retrieval recall · latency · cost
@@ -147,9 +153,18 @@ EVALUATE (offline, pipeline/evaluator.py)
   sentence it rests on, quoted verbatim, and a test checks the quotes against the PDFs.
   34 questions are for choosing settings; the other 46 are held out. `--repeat N` asks
   everything N times and lists the questions whose result changes.
-- **Retrieval experiments (`pipeline/experiments.py`).** Compares vector and hybrid search,
-  top-k and the threshold by retrieval alone. Each question is embedded once and cached, so
-  trying another setting costs no quota.
+- **Retrieval experiments (`pipeline/experiments.py`).** Compares search settings, ways to
+  split long articles, and reranking by retrieval alone. Besides finding the right article it
+  checks whether the exact sentence behind the expected answer reached the prompt.
+- **Embedding cache (`pipeline/embedding_cache.py`).** Ingestion and experiments embed each
+  text once. Re-ingesting after a document changes costs quota only for its new chunks, and a
+  run stopped by the quota resumes. Live questions never enter the cache.
+- **Streaming (`/ask/stream`) and the web UI (`web/`).** Citations can only be checked once an
+  answer is complete, so the text arrives as a *draft*, labelled as unchecked, and is replaced
+  by the answer that passed the guardrails. If the stream breaks off, the draft is discarded
+  rather than shown as an answer. Clicking a citation opens the official article
+  (`/articles`). The UI is exported to static files that the API serves itself, so a
+  deployment is one container with one address.
 - **Monitoring (`pipeline/request_log.py`, `ui/monitoring.py`).** The API logs one SQLite row
   per question: time, latency, outcome, cited articles, tokens, estimated cost and the
   user's vote. Questions and answers are deliberately not stored, since people may put
@@ -261,6 +276,25 @@ full per-item transcripts, the config used, and the estimated cost.
 
 ---
 
+### Retrieval experiments
+
+Settings were chosen on the 34 tuning questions and then checked once on the 46 held-out ones.
+*Evidence* is the share of sentences behind the expected answers that reached the prompt whole.
+
+| Questions | Setting (k = 8, threshold 0.65) | Recall | Evidence | Context tokens |
+|---|---|---|---|---|
+| Tuning | vector search, articles cut between words *(current)* | 1.000 | 0.962 | 1530 |
+| Tuning | hybrid search, articles cut at sentence ends | 1.000 | 1.000 | 1543 |
+| Held-out | vector search, articles cut between words *(current)* | **0.961** | **0.934** | 1700 |
+| Held-out | hybrid search, articles cut at sentence ends | 0.908 | 0.882 | 1650 |
+| Held-out | hybrid search, articles cut between words | 0.882 | 0.855 | 1754 |
+
+The combination that looked perfect on the tuning questions did worse on questions it had not
+seen, so the defaults did not change. The gaps are two or three questions: enough to reject a
+change, not enough to claim that hybrid search is worse in general.
+
+---
+
 ## Known limitations
 
 Stated plainly — these are real and measured.
@@ -329,12 +363,16 @@ python -c "from pipeline.guardrails import answer_with_guardrails as a; r=a('Kas
 #    quick generator smoke test (CLI):
 python -m pipeline.generator "Kasko sigortasında zaman aşımı süresi kaç yıldır?"
 
-# 5. Run the API and the UI (two terminals, both from the repo root)
+# 5. Build the web UI once (Node.js 24), then run the API, which serves it on port 8000
+(cd web && npm ci && npm run build)
 python -m uvicorn api.main:app --port 8000
+#    optional: the internal Streamlit tool with the monitoring page (second terminal)
 python -m streamlit run ui/app.py  # keep `python -m`: bare `streamlit` can't import pipeline
+#    while changing the web UI: `npm run dev` in web/ proxies to the API on port 8000
 
 # 6. Run the unit tests (offline, all Gemini calls mocked — no key needed)
 pytest
+(cd web && npm test)
 
 # 7. Run the evaluation over the ground-truth set (makes live calls; use --limit N for a smoke test)
 python -m pipeline.evaluator --llm-judge
@@ -342,6 +380,7 @@ python -m pipeline.evaluator --llm-judge
 python -m pipeline.evaluator --llm-judge --split test --repeat 3
 #    compare retrieval settings without generating answers:
 python -m pipeline.experiments
+python -m pipeline.experiments --chunking   # or --rerank
 
 # 8. Draft unit tests for a module with the LLM, then review them before running
 python -m sdlc.test_generator pipeline/text_utils.py
@@ -357,7 +396,8 @@ docker compose run --rm api python -m pipeline.ingest   # only if data/faiss_ind
 docker compose up
 ```
 
-Open the UI at <http://localhost:8501>, or call the API directly (interactive docs at
+Open the web UI at <http://localhost:8000> and the monitoring page at
+<http://localhost:8501/izleme>, or call the API directly (interactive docs at
 <http://localhost:8000/docs>):
 
 ```bash
@@ -368,6 +408,20 @@ curl -X POST http://localhost:8000/ask -H "Content-Type: application/json" \
 The response carries `answer`, `citations`, `grounded` (at least one resolved citation),
 `refused`, and a `request_id` for `POST /feedback`. The key is passed at runtime through `env_file`; `.dockerignore` keeps
 `.env` out of the image.
+
+### Public deployment
+
+`render.yaml` describes the demo for [Render](https://render.com)'s free plan. The index is not
+in the repository, so the server downloads it on its first start:
+
+1. `python -m pipeline.index_bundle` packs the index and prints its SHA-256.
+2. Upload `data/index_bundle.zip` to any public address, e.g. as a GitHub release asset.
+3. In Render, create a Blueprint from this repository and enter `GEMINI_API_KEY`, `INDEX_URL`
+   and `INDEX_SHA256`. An archive with another checksum is rejected, because part of the index
+   is a pickle file.
+
+All visitors share one Gemini quota, so the blueprint limits questions per visitor and per
+day. Free instances sleep when idle, and the first visit then takes about a minute.
 
 Configuration tunables (chunk size, top-k, similarity
 threshold, model names, token budget) live in one place: `pipeline/config.py`, each
@@ -385,18 +439,20 @@ overridable via `.env`.
 | Embeddings | Gemini `gemini-embedding-001` (single provider boundary) |
 | Generation | Gemini `gemini-3.5-flash-lite` (single provider boundary, temp 0.1) |
 | PDF parsing | PyMuPDF (`fitz`) 1.24.13 |
-| API / UI | FastAPI 0.115.4 / Streamlit 1.39.0 |
+| API | FastAPI 0.115.4 |
+| Web UI | Next.js 16 (static export), React 19, TypeScript |
+| Internal tool | Streamlit 1.39.0 |
 | Runtime | Docker + Docker Compose |
-| Tests | Pytest 8.3.3 + pytest-mock |
+| Tests | Pytest 8.3.3 + pytest-mock; Vitest + Testing Library |
 | Config | python-dotenv, Pydantic v2 |
 
-**Testing.** All **392 unit tests** are offline and mocked — every Gemini call is
+**Testing.** All **430 Python and 24 web tests** are offline and mocked — every Gemini call is
 stubbed, so `pytest` passes from a fresh checkout with **no network and no API key**.
 The tests cover the deterministic, pure surfaces: structure-aware chunking (article
 boundaries preserved, dual-scheme detection), retriever output shape/metadata, context
 builder formatting + token budget + `[Kaynak N]` alignment, guardrail input/output
 logic and the grounding backstop, the evaluator's scoring, the business rules, the API contract
-(validation, refusals, error mapping), and the UI states. The
+(validation, refusals, error mapping, streaming, limits), and the UI states. The
 evaluation pipeline is an offline driver script, not a unit test, and does make live
 calls when run.
 
