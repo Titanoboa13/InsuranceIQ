@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from functools import partial
 
@@ -441,7 +442,9 @@ def apply_output_guardrails(
     return replace(result, answer=answer_text + DISCLAIMER, sources=cited, refused=False)
 
 
-def answer_with_guardrails(question: str, k: int | None = None) -> GeneratedAnswer:
+def answer_with_guardrails(
+    question: str, k: int | None = None, on_text: Callable[[str], None] | None = None
+) -> GeneratedAnswer:
     """Convenience wrapper: input guardrail → grounded generation → output guardrails.
 
     On an empty or injection-flagged input we return a safe refusal WITHOUT calling the
@@ -454,6 +457,8 @@ def answer_with_guardrails(question: str, k: int | None = None) -> GeneratedAnsw
     Args:
         question: Raw user question.
         k: Optional retrieval top-k override.
+        on_text: Receives the unchecked draft while it is written (see
+            :func:`pipeline.generator.answer_with_context`).
 
     Returns:
         A guardrailed :class:`GeneratedAnswer`.
@@ -469,5 +474,5 @@ def answer_with_guardrails(question: str, k: int | None = None) -> GeneratedAnsw
             answer=REFUSAL_MESSAGE, sources=[], refused=True, used_chunk_count=0
         )
 
-    result, bundle = answer_with_context(check.cleaned_query, k=k)
+    result, bundle = answer_with_context(check.cleaned_query, k=k, on_text=on_text)
     return apply_output_guardrails(result, bundle)

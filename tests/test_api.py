@@ -38,7 +38,7 @@ def test_ask_returns_answer_with_citations(client, mocker) -> None:
         "grounded": True,
         "refused": False,
     }
-    pipeline.assert_called_once_with("Zaman aşımı kaç yıl?")
+    pipeline.assert_called_once_with("Zaman aşımı kaç yıl?", on_text=None)
 
 
 def test_ask_refusal_is_a_normal_response(client, mocker) -> None:

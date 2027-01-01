@@ -22,6 +22,7 @@ with a "model not found / not supported" error, set ``GEMINI_GENERATION_MODEL`` 
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
@@ -211,8 +212,28 @@ def _is_refusal(answer_text: str) -> bool:
     return REFUSAL_MESSAGE.casefold() in normalized
 
 
+def _generate(messages: list[BaseMessage], on_text: Callable[[str], None] | None) -> BaseMessage:
+    """Call the model, passing the reply on piece by piece if someone is listening."""
+    model = get_generation_model()
+    if on_text is None:
+        return model.invoke(messages)
+    reply = None
+    for piece in model.stream(messages):
+        reply = piece if reply is None else reply + piece
+        content = piece.content
+        # Not message_text(): it strips, which would glue the words of two pieces together.
+        text = content if isinstance(content, str) else "".join(
+            p if isinstance(p, str) else p.get("text", "") for p in content
+        )
+        if text:
+            on_text(text)
+    if reply is None:
+        raise RuntimeError("The model returned an empty stream.")
+    return reply
+
+
 def answer_with_context(
-    question: str, k: int | None = None
+    question: str, k: int | None = None, on_text: Callable[[str], None] | None = None
 ) -> tuple[GeneratedAnswer, ContextBundle]:
     """Answer ``question`` AND return the context bundle the answer was built from.
 
@@ -229,6 +250,8 @@ def answer_with_context(
     Args:
         question: Raw user question.
         k: Optional retrieval top-k override (passed through to ``retrieve``).
+        on_text: Receives the reply while it is being written. That text has not passed the
+            output guardrails yet, so a caller must replace it with the final result.
 
     Returns:
         ``(result, bundle)``. On the empty-question short-circuit the bundle is an empty
@@ -258,8 +281,7 @@ def answer_with_context(
         )
         return result, bundle
 
-    model = get_generation_model()
-    response = model.invoke(build_prompt(question, bundle))
+    response = _generate(build_prompt(question, bundle), on_text)
     answer_text = message_text(response)
     input_tokens, output_tokens = token_usage(response)
 
