@@ -1,0 +1,6 @@
+# For notebooks/ only; kept apart so that the application and its image stay small.
+ipykernel==7.4.0
+matplotlib==3.11.2
+numpy==2.4.6
+pandas==3.1.2
+notebook==7.5.0

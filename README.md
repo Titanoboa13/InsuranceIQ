@@ -39,7 +39,7 @@ This is a portfolio project built under an incremental-delivery rule (see
 | Web UI (`web/`, Next.js + TypeScript) | **Implemented** — streamed answers; every citation opens the official article text; served by the API |
 | Streamlit (`ui/app.py`) | **Implemented** — internal tool: a plain Q&A page and the monitoring page |
 | Monitoring (`pipeline/request_log.py`, `ui/monitoring.py`) | **Implemented** — latency, refusals, cost, most cited articles and votes; question text is never stored |
-| Unit tests (`tests/`) | **Implemented** — 430 Python and 24 web tests, all offline/mocked, run by GitHub Actions on every push |
+| Unit tests (`tests/`) | **Implemented** — 431 Python and 24 web tests, all offline/mocked, run by GitHub Actions on every push |
 | Docker setup (`Dockerfile`, `docker-compose.yml`) | **Implemented** — `docker compose up` verified with a prebuilt index: a cited answer and an out-of-scope refusal |
 | Public deployment (`render.yaml`) | **Prepared, not live yet** — the container was tested locally under the limits of a free plan (512 MB, 0.1 CPU) |
 | AI-SDLC test generator (`sdlc/test_generator.py`) | **Implemented** — example output, reviewed by hand, in `tests/generated/` |
@@ -145,7 +145,7 @@ EVALUATE (offline, pipeline/evaluator.py)
 - **Evaluation (`pipeline/evaluator.py`).** Runs the real pipeline over an 80-item
   ground-truth set and scores refusal accuracy, answer accuracy
   (offline tiered string matcher by default, or an opt-in LLM judge), retrieval recall
-  (both cited and raw/pre-generation), latency (mean/p50/p95), and estimated cost from the
+  (articles cited, articles retrieved, and the exact sentence behind the answer), latency (mean/p50/p95), and estimated cost from the
   token counts Gemini reports. With `--llm-judge` it also checks every answer against the
   retrieved text and reports a hallucination rate; the judge has to name the source of each
   claim before its verdict, and that reasoning is kept in the report. Calls are paced to
@@ -232,49 +232,46 @@ answer accuracy to `~0.94`, reflecting the answers' true quality.
 
 ## Evaluation results
 
-Latest run (`gemini-2.5-flash`, `--llm-judge`, threshold `0.5` on the old score scale, 20 items):
+Measured on 1 January 2027 with the current code: `gemini-3.5-flash-lite`, LLM judge, 80
+questions asked twice (160 answers). The **held-out** column is the one to quote, because those
+46 questions influenced no setting.
 
-> These figures were measured on `gemini-2.5-flash`, the previous default. That model is
-> no longer available to new API keys, so the default is now `gemini-3.5-flash-lite`.
-> Chunking, retrieval, the prompt and the question set (now 80 items) have also changed
-> since. The full evaluation has **not** yet been re-run on the current version, so these
-> numbers describe an older one.
+| Metric | Held-out (95% interval) | Tuning |
+|---|---|---|
+| Right decision to answer or refuse | **0.95** (0.88–1.00) | 0.97 |
+| Answer conveys the expected fact | **0.91** (0.82–0.99) | 0.95 |
+| Expected articles retrieved | 0.96 (0.89–1.00) | 1.00 |
+| Sentence with the answer retrieved | 0.93 (0.84–1.00) | 0.96 |
+| Expected articles cited | 0.92 (0.83–0.99) | 0.94 |
+| Answers with an unsupported statement (hallucination rate) | 0 of 71 | 1 of 54 |
 
-| Metric | Value |
+| All questions | |
 |---|---|
-| Refusal accuracy | **1.00** |
-| Answer accuracy | **0.94** (0.9375) |
-| Retrieval recall — cited | 0.69 (0.6875) |
-| Retrieval recall — raw (pre-generation) | 0.75 |
-| Latency — mean / p50 / p95 (s) | 3.29 / 2.73 / 5.05 |
+| Latency, median / 95th percentile | 1.6 s / 2.7 s |
+| Estimated cost at paid rates | $0.76 per 1,000 questions (about 2,060 tokens in, 57 out) |
+| Questions whose result changed between the two runs | 5 of 80 |
 
-Per category (n = 4 each):
+**What the numbers say.**
 
-| Category | Refusal | Answer | Recall (cited) | Recall (raw) | Latency mean (s) |
-|---|---|---|---|---|---|
-| factual | 1.00 | 1.00 | 1.00 | 1.00 | 2.53 |
-| multi_doc | 1.00 | 0.75 | 0.25 | 0.25 | 3.38 |
-| conditional | 1.00 | 1.00 | 0.50 | 0.75 | 3.17 |
-| out_of_scope | 1.00 | n/a | n/a | n/a | 1.83 |
-| clause | 1.00 | 1.00 | 1.00 | 1.00 | 5.53 |
+- *The system errs on the side of silence.* None of the 14 off-topic questions was answered,
+  but 7 of the 11 failures are refusals of questions the documents do answer. For legal text
+  that is the cheaper mistake, yet it is still a mistake.
+- *Search is the bottleneck.* In 7 of the 11 failures the sentence holding the answer never
+  reached the prompt. Article recall hides three of them: the right article was found, but only
+  its other parts. That is why the evaluation now tracks the sentence as well.
+- *The one "unsupported" answer looks correct* when read next to the article (question 49); the
+  judge objected to its wording. The judge is an LLM too, so its verdicts need reading.
+- *The sample is small.* The intervals resample whole questions, since two answers to the same
+  question are not independent. Zero unsupported answers over 36 held-out questions still
+  allows a true rate of up to about 8%.
 
-**Interpretation.** Refusal accuracy and answer accuracy are the headline numbers and
-both are strong: the system never answered an out-of-scope question, and ~94% of
-answerable items conveyed the expected fact. Retrieval recall (cited) reads lower
-mainly because the metric is **strict** — each ground-truth item lists a single
-"expected" article, but the model frequently cites a *different yet valid* article that
-also supports the answer. For example, for "does traffic insurance cover moral
-damages?" the expected label is `Trafik A.5` while the model correctly answered and
-cited `Trafik A.6` (the exclusions article); the answer is right, but recall scores it
-a miss. So cited-recall understates true retrieval quality. The `multi_doc` category is
-the genuinely harder case, where the expected article and the model's grounding diverge
-most (e.g. earthquake/flood questions that resolve to the Konut clause article — see
-Limitations).
+[`notebooks/evaluation_analysis.ipynb`](notebooks/evaluation_analysis.ipynb) has the charts,
+the results by kind of question and every failed question.
 
 Reports are written to `evaluation/results/eval_<timestamp>.json` (gitignored) with
-full per-item transcripts, the config used, and the estimated cost.
-
----
+full per-item transcripts, the config used, and the estimated cost. An earlier version, on 20
+questions and another model, scored 0.94 for answers and 0.75 for retrieved articles; the two
+are not comparable.
 
 ### Retrieval experiments
 
@@ -304,14 +301,17 @@ Stated plainly — these are real and measured.
   chunk names its clause, but all of them are cited as `Konut C.11`, the only number the
   official text offers.
 - **The traffic policy text is not current.** The indexed PDF includes amendments up to
-  4 December 2021. Later amendments, reported for 2026, are not in it, so answers about
-  traffic insurance can be out of date.
+  4 December 2021. The amendments in the Official Gazette of 12 June and 15 December 2026 are
+  not in it, so answers about traffic insurance can be out of date. No newer version of the
+  other four documents was found, but the official sites could not be opened to confirm it.
 - **Embeddings run at 3072 dims, not the intended 768.** Due to the
   `langchain-google-genai==2.0.4` constraint described in design decision 4. Functional,
   but the index is larger than the design target.
-- **The retrieval-recall metric is strict.** One expected article per question; a valid
-  alternative citation scores as a miss, so the reported recall is a lower bound on real
-  quality (see Interpretation above).
+- **Some answerable questions are refused**, mostly because search missed the decisive passage
+  (see Evaluation results). One cause is visible in the transcripts: a question about one policy
+  also retrieves articles of others, which take up slots.
+- **Recall counts only the expected articles.** Another article that also supports the answer
+  scores as a miss, so the reported recall is a lower bound.
 - **The injection heuristic is best-effort, not a security guarantee.** It catches
   obvious "ignore your instructions / reveal your system prompt" phrases (Turkish and
   English) before they reach the model. The real defense is the grounded prompt plus the
@@ -336,6 +336,11 @@ artifact). The insurance domain is recognised from the file name:
 | `saglik.pdf` | Sağlık Sigortası |
 | `trafik.pdf` | Karayolları Motorlu Araçlar Zorunlu Mali Sorumluluk Sigortası, with its annexes |
 | `hayat.pdf` | Hayat Sigortası |
+
+Official sources: [kasko](https://www.tsb.org.tr/content/Legislations/Kara_Araclar%C4%B1_Kasko_Sigortas%C4%B1_Genel_Sartlar%C4%B1.pdf)
+and [trafik](https://www.tsb.org.tr/content/Legislations/9.5.20752.pdf) as PDFs of the Insurance
+Association of Turkey (TSB); the others are in the legislation section of
+[tsb.org.tr](https://www.tsb.org.tr) under *Genel Şartlar*.
 
 ```bash
 # 1. Environment
@@ -376,8 +381,9 @@ pytest
 
 # 7. Run the evaluation over the ground-truth set (makes live calls; use --limit N for a smoke test)
 python -m pipeline.evaluator --llm-judge
-#    three times over the held-out questions, to see how stable the results are:
-python -m pipeline.evaluator --llm-judge --split test --repeat 3
+#    twice over every question, as for the results above; the free tier allows 500 generation
+#    requests per day, and finished runs are kept if the quota ends the evaluation early:
+python -m pipeline.evaluator --llm-judge --repeat 2
 #    compare retrieval settings without generating answers:
 python -m pipeline.experiments
 python -m pipeline.experiments --chunking   # or --rerank
@@ -446,7 +452,7 @@ overridable via `.env`.
 | Tests | Pytest 8.3.3 + pytest-mock; Vitest + Testing Library |
 | Config | python-dotenv, Pydantic v2 |
 
-**Testing.** All **430 Python and 24 web tests** are offline and mocked — every Gemini call is
+**Testing.** All **431 Python and 24 web tests** are offline and mocked — every Gemini call is
 stubbed, so `pytest` passes from a fresh checkout with **no network and no API key**.
 The tests cover the deterministic, pure surfaces: structure-aware chunking (article
 boundaries preserved, dual-scheme detection), retriever output shape/metadata, context

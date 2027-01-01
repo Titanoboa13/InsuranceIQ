@@ -110,7 +110,8 @@ GEMINI_GENERATION_MODEL: str = _get_str(
 )
 
 # Evaluation sends at most this many generation requests per minute. The Gemini free tier
-# allows 15; 12 leaves room for a request arriving late in the previous window.
+# allows 15 (and 500 per day); 12 leaves room for a request arriving late in the previous
+# window.
 GENERATION_REQUESTS_PER_MINUTE: int = _get_int("GENERATION_REQUESTS_PER_MINUTE", 12)
 
 # USD per 1M tokens, used only to estimate cost in evaluation reports. These are the paid

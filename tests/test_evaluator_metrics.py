@@ -211,3 +211,12 @@ def test_runs_finished_before_an_interruption_get_their_own_report(mocker, tmp_p
     assert report["complete"] is True
     assert report["aggregate"]["runs"]["n_runs"] == 1
     assert len(report["per_item"]) == 2
+
+
+def test_evidence_recall_ignores_line_breaks_and_needs_the_whole_sentence() -> None:
+    evidence = {"Kasko A.1": "iki yılda\nzaman aşımına uğrar", "Kasko B.3": "otuz gün içinde"}
+
+    context = "Talepler iki  yılda zaman aşımına uğrar. Otuz gün"
+
+    assert evaluator.compute_evidence_recall(evidence, context) == 0.5
+    assert evaluator.compute_evidence_recall({}, context) is None

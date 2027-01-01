@@ -179,6 +179,20 @@ def compute_retrieval_recall(
     return hit / len(expected_norm)
 
 
+def compute_evidence_recall(evidence: dict[str, str], context_text: str) -> float | None:
+    """Share of the sentences an expected answer rests on that reached the prompt whole.
+
+    Stricter than article recall: of a long article the wrong slices may be retrieved, and
+    then the article counts as found although the answer is not in the prompt. Whitespace is
+    ignored, because line breaks in the PDF are arbitrary. ``None`` without evidence.
+    """
+    if not evidence:
+        return None
+    context = _WS_RE.sub("", context_text)
+    found = sum(_WS_RE.sub("", quote) in context for quote in evidence.values())
+    return found / len(evidence)
+
+
 # Strict Turkish judging prompt. The judge decides ONE thing — does the answer convey
 # the key fact in meaning — and must reply with a single machine-parseable token. We keep
 # it as a module constant so the exact contract sent to the model is reviewable, and so a
@@ -390,6 +404,7 @@ class ItemResult:
     faithful: bool | None = None
     faithfulness_judged: bool = False
     faithfulness_reasoning: str = ""
+    evidence_recall: float | None = None
     input_tokens: int = 0
     output_tokens: int = 0
 
@@ -518,13 +533,12 @@ def evaluate_item(
         else:
             satisfied, tier = answer_satisfies(result.answer, item.answer_must_contain)
 
+    context_text = build_context(raw_chunks).context_text
     faithful: bool | None = None
     reasoning = ""
     if check_faithfulness:
         wait_for_quota()
-        faithful, reasoning = judge_faithfulness(
-            result.answer, build_context(raw_chunks).context_text
-        )
+        faithful, reasoning = judge_faithfulness(result.answer, context_text)
 
     scored = ItemResult(
         id=item.id,
@@ -548,6 +562,7 @@ def evaluate_item(
         faithful=faithful,
         faithfulness_judged=check_faithfulness,
         faithfulness_reasoning=reasoning,
+        evidence_recall=compute_evidence_recall(item.evidence, context_text),
         input_tokens=result.input_tokens,
         output_tokens=result.output_tokens,
     )
@@ -578,6 +593,7 @@ def _subset_metrics(results: list[ItemResult]) -> dict:
             "answer_accuracy": None,
             "retrieval_recall_mean": None,
             "retrieval_recall_raw_mean": None,
+            "evidence_recall_mean": None,
             "hallucination_rate": None,
             "latency": {"mean": None, "p50": None, "p95": None},
         }
@@ -587,6 +603,7 @@ def _subset_metrics(results: list[ItemResult]) -> dict:
     answer_flags = [1.0 if r.answer_correct else 0.0 for r in results if r.answer_correct is not None]
     recall_cited = [r.retrieval_recall for r in results if r.retrieval_recall is not None]
     recall_raw = [r.retrieval_recall_raw for r in results if r.retrieval_recall_raw is not None]
+    evidence = [r.evidence_recall for r in results if r.evidence_recall is not None]
     unsupported = [0.0 if r.faithful else 1.0 for r in results if r.faithful is not None]
     latencies = [r.latency_seconds for r in results]
 
@@ -596,6 +613,7 @@ def _subset_metrics(results: list[ItemResult]) -> dict:
         "answer_accuracy": _mean(answer_flags),
         "retrieval_recall_mean": _mean(recall_cited),
         "retrieval_recall_raw_mean": _mean(recall_raw),
+        "evidence_recall_mean": _mean(evidence),
         # Share of the answers given (refusals excluded) that say something their sources
         # do not support.
         "hallucination_rate": _mean(unsupported),

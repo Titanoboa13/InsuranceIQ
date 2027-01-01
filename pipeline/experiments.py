@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import argparse
 import logging
-import re
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -33,6 +32,7 @@ from pipeline.evaluator import (
     SPLITS,
     EvalItem,
     RequestPacer,
+    compute_evidence_recall,
     compute_retrieval_recall,
     load_ground_truth,
 )
@@ -81,11 +81,6 @@ class Outcome:
     missed_evidence: tuple[int, ...]
 
 
-def _squeeze(text: str) -> str:
-    """Drop all whitespace, so line breaks in the PDF never decide a match."""
-    return re.sub(r"\s+", "", text)
-
-
 def _mean(values: Iterable[float]) -> float:
     """Mean, or 0.0 for no values."""
     numbers = list(values)
@@ -116,11 +111,9 @@ def measure(
         # Scored after the token budget: an article cut there cannot be cited either.
         found = [f"{s['document_type']} {s['article_id']}" for s in bundle.sources]
         recalls[item.id] = compute_retrieval_recall(item.expected_articles, found) or 0.0
-        if item.evidence:
-            context = _squeeze(bundle.context_text)
-            evidence[item.id] = _mean(
-                float(_squeeze(quote) in context) for quote in item.evidence.values()
-            )
+        share = compute_evidence_recall(item.evidence, bundle.context_text)
+        if share is not None:
+            evidence[item.id] = share
         context_sizes.append(len(bundle.context_text) // 4)
     return Outcome(
         hybrid=hybrid,
