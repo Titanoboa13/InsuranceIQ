@@ -30,6 +30,7 @@ from langchain_community.vectorstores import FAISS
 from pipeline import config
 from pipeline.embeddings import get_embeddings
 from pipeline.keyword_search import Bm25Index
+from pipeline.reranker import rerank as rerank_chunks
 from pipeline.text_utils import turkish_fold
 from pipeline.vector_store import open_store
 
@@ -178,11 +179,12 @@ def retrieve(
     threshold: float | None = None,
     index: FAISS | None = None,
     hybrid: bool | None = None,
+    rerank: bool | None = None,
 ) -> list[RetrievedChunk]:
     """Return the most relevant chunks for ``query``, best first.
 
     Pipeline: embed the query → score every chunk → drop hits below the threshold (ADR-3)
-    → pick a diverse top-k.
+    → optionally fuse with keywords and rerank → pick a diverse top-k.
 
     A question naming two or more domains ("kasko mu, konut mu?") is a comparison, and
     plain top-k tends to return only the stronger side. Each named domain then gets its
@@ -201,16 +203,19 @@ def retrieve(
         index: Pre-loaded store. Defaults to :func:`load_index` (loads from disk).
         hybrid: Also rank by keywords (see :func:`_fuse_with_keywords`). Defaults to
             ``HYBRID_SEARCH``.
+        rerank: Also let the LLM order the best ``RERANK_CANDIDATES`` chunks, at the cost of
+            one more call (see :mod:`pipeline.reranker`). Defaults to ``RERANK``.
 
     Returns:
-        Chunks without duplicates, ordered by cosine similarity, or by the fused rank in
-        hybrid mode. Empty if no chunk reaches ``threshold`` — a valid, important signal
+        Chunks without duplicates, ordered by cosine similarity, or by the fused or
+        reranked order in those modes. Empty if no chunk reaches ``threshold`` — a valid, important signal
         that nothing relevant was found. Hybrid mode keeps that rule: a shared word alone
         must not turn an off-topic question into an answerable one.
     """
     k = config.RETRIEVAL_TOP_K if k is None else k
     threshold = config.SIMILARITY_THRESHOLD if threshold is None else threshold
     hybrid = config.HYBRID_SEARCH if hybrid is None else hybrid
+    rerank = config.RERANK if rerank is None else rerank
 
     # Short-circuit empty/whitespace input BEFORE touching embeddings: an empty query
     # has no meaningful vector and would waste an API call (and could throw).
@@ -243,6 +248,9 @@ def retrieve(
     relevant = [c for c in chunks if c.score >= threshold]
     if hybrid and relevant:
         relevant = _fuse_with_keywords(query, chunks, threshold, k)
+    if rerank:
+        cut = config.RERANK_CANDIDATES
+        relevant = rerank_chunks(query, relevant[:cut]) + relevant[cut:]
 
     domains = _named_domains(query)
     if len(domains) >= 2:

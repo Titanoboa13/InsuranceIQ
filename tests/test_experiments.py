@@ -6,7 +6,7 @@ import pytest
 from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
 
-from pipeline import experiments
+from pipeline import config, experiments
 from pipeline.evaluator import EvalItem
 from pipeline.vector_store import build_store
 
@@ -62,31 +62,8 @@ def test_lower_threshold_finds_the_missing_article(index) -> None:
     assert (outcome.recall, outcome.missed) == (1.0, ())
 
 
-def test_question_is_embedded_once_even_across_processes(tmp_path) -> None:
-    provider, path = _Lookup(), tmp_path / "cache" / "vectors.json"
-
-    first = experiments.CachedQueryEmbeddings(provider, path)
-    vector = first.embed_query("soru: ikisi")
-    first.embed_query("soru: ikisi")
-    again = experiments.CachedQueryEmbeddings(provider, path).embed_query("soru: ikisi")
-
-    assert again == vector == _VECTORS["soru: ikisi"]
-    assert provider.calls == 1
-
-
-def test_another_embedding_model_does_not_reuse_the_vector(tmp_path, monkeypatch) -> None:
-    provider = _Lookup()
-    cache = experiments.CachedQueryEmbeddings(provider, tmp_path / "vectors.json")
-    cache.embed_query("soru: ikisi")
-
-    monkeypatch.setattr(experiments.config, "GEMINI_EMBEDDING_MODEL", "other")
-    cache.embed_query("soru: ikisi")
-
-    assert provider.calls == 2
-
-
 def test_test_split_is_not_used_to_try_many_settings(index, mocker) -> None:
-    mocker.patch.object(experiments, "load_index", return_value=index)
+    mocker.patch.object(experiments, "_current_index", return_value=index)
     mocker.patch.object(experiments, "load_ground_truth", return_value=[])
 
     assert len(experiments.run("test")) == 2
@@ -99,3 +76,46 @@ def test_table_lists_the_missed_questions(index) -> None:
     )
 
     assert table.splitlines()[2].startswith("| hybrid | 8 | 0.70 |")
+
+
+def test_evidence_is_missing_when_only_another_slice_was_found(index) -> None:
+    items = [
+        EvalItem(1, "factual", "soru: çalınma", ["Kasko A.1"], False, "x",
+                 evidence={"Kasko A.1": "çalın ma"}),
+        EvalItem(2, "factual", "soru: ikisi", ["Kasko A.1"], False, "x",
+                 evidence={"Kasko A.1": "başka bir parçadaki cümle"}),
+    ]
+
+    outcome = experiments.measure(items, index, hybrid=False, k=8, threshold=0.7)
+
+    assert (outcome.recall, outcome.evidence, outcome.missed_evidence) == (1.0, 0.5, (2,))
+
+
+def test_chunking_comparison_restores_the_settings(index, mocker) -> None:
+    seen = []
+
+    def current_index(embeddings):
+        seen.append((config.CHUNK_SIZE, config.SPLIT_AT_SENTENCES))
+        return index
+
+    before = (config.CHUNK_SIZE, config.CHUNK_OVERLAP, config.SPLIT_AT_SENTENCES)
+    mocker.patch.object(experiments, "_current_index", current_index)
+    mocker.patch.object(experiments, "CachedEmbeddings")
+    mocker.patch.object(experiments, "load_ground_truth", return_value=_ITEMS)
+
+    outcomes, labels = experiments.run_chunking("tuning")
+
+    assert len(set(seen)) == len(outcomes) == len(set(labels)) == 4
+    assert (config.CHUNK_SIZE, config.CHUNK_OVERLAP, config.SPLIT_AT_SENTENCES) == before
+
+
+def test_reranking_comparison_waits_for_the_quota_before_each_call(index, mocker) -> None:
+    mocker.patch.object(experiments, "_current_index", return_value=index)
+    mocker.patch.object(experiments, "load_ground_truth", return_value=_ITEMS)
+    wait = mocker.patch.object(experiments.RequestPacer, "wait")
+    rerank = mocker.patch("pipeline.retriever.rerank_chunks", side_effect=lambda _, c: c)
+
+    outcomes, labels = experiments.run_rerank("tuning")
+
+    assert len(outcomes) == len(labels) == 4
+    assert wait.call_count == rerank.call_count == 2 * len(_ITEMS)

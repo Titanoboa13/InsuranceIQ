@@ -14,7 +14,7 @@ from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
 from langchain_core.messages import AIMessage
 
-from pipeline import config, ingest
+from pipeline import config, embedding_cache
 from pipeline.context_builder import ContextBundle
 from pipeline.generator import GeneratedAnswer, message_text
 from pipeline.guardrails import (
@@ -181,13 +181,14 @@ def test_index_with_another_metric_is_rejected(tmp_path) -> None:
         open_store(tmp_path, _AngleEmbeddings())
 
 
-def test_ingestion_is_paced_to_the_provider_quota(mocker, monkeypatch) -> None:
+def test_ingestion_is_paced_to_the_provider_quota(mocker, monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(config, "EMBEDDING_TEXTS_PER_MINUTE", 2)
-    sleep = mocker.patch.object(ingest.time, "sleep")
+    sleep = mocker.patch.object(embedding_cache.time, "sleep")
     embeddings = _AngleEmbeddings()
     embed = mocker.spy(embeddings, "embed_documents")
 
-    index = build_faiss_index([_doc(i, "Kasko", f"A.{i}") for i in range(5)], embeddings)
+    cached = embedding_cache.CachedEmbeddings(embeddings, tmp_path / "cache.sqlite3")
+    index = build_faiss_index([_doc(i, "Kasko", f"A.{i}") for i in range(5)], cached)
 
     assert index.index.ntotal == 5
     assert [len(call.args[0]) for call in embed.call_args_list] == [2, 2, 1]

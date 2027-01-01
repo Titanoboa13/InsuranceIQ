@@ -32,7 +32,6 @@ from __future__ import annotations
 import argparse
 import logging
 import re
-import time
 from collections import Counter
 from pathlib import Path
 
@@ -49,7 +48,7 @@ except ImportError:  # pragma: no cover - import-path compatibility shim
 from pipeline import config
 from pipeline.business_rules import write_rules
 from pipeline.config import FAISS_INDEX_PATH
-from pipeline.embeddings import get_embeddings
+from pipeline.embedding_cache import CachedEmbeddings
 from pipeline.text_utils import CONTINUATION_SUFFIX
 from pipeline.vector_store import build_store
 
@@ -100,6 +99,11 @@ _CLAUSE_RE = re.compile(
 # Annex heading, e.g. "Ek 1: DEĞER KAYBI ..." or "Ek:6 Tazminat Ödemelerinde ...". The colon
 # is required, so in-text references ("Ek-2 ve Ek-3 uyarınca") are not headings.
 _ANNEX_RE = re.compile(rf"^Ek(?:\s*:\s*(\d+)|\s+(\d+)\s*:)\s*([{_UPPER}].*)$")
+
+# Where an oversized article may be cut, best place first. A slice that opens mid-sentence
+# can read as the opposite of the law, so sentence ends come before spaces.
+_WORD_SEPARATORS = [r"\n\n", r"\n", " ", ""]
+_SENTENCE_SEPARATORS = [r"\n\n", r"\n", r"(?<=[.;:])\s+", " ", ""]
 
 # Page furniture: standalone page numbers ("12", "- 12 -", "3/15", "Sayfa 4").
 _PAGE_NUM_RE = re.compile(
@@ -429,6 +433,8 @@ def _emit_documents(
     splitter = RecursiveCharacterTextSplitter(
         chunk_size=config.CHUNK_SIZE - len(slice_heading),
         chunk_overlap=config.CHUNK_OVERLAP,
+        separators=_SENTENCE_SEPARATORS if config.SPLIT_AT_SENTENCES else _WORD_SEPARATORS,
+        is_separator_regex=True,
     )
     docs: list[Document] = []
     for part_index, part in enumerate(splitter.split_text(split_input), start=1):
@@ -646,10 +652,6 @@ def build_chunks_from_pdfs(raw_pdfs_path: Path = config.RAW_PDFS_PATH) -> list[D
 # embedding calls (through the single provider boundary in pipeline.embeddings).
 
 
-# Provider quotas are counted per minute.
-_RATE_LIMIT_WINDOW_SECONDS = 60
-
-
 def build_faiss_index(
     documents: list[Document], embeddings: Embeddings | None = None
 ) -> FAISS:
@@ -658,8 +660,8 @@ def build_faiss_index(
     The metric (cosine) is defined in :mod:`pipeline.vector_store`, which the retriever
     also uses, so the index is always searched the way it was built.
 
-    Embedding is paced to ``EMBEDDING_TEXTS_PER_MINUTE``: the whole corpus exceeds the
-    free tier's per-minute quota, so sending it at once fails with HTTP 429.
+    Chunks embedded before come from the cache (:mod:`pipeline.embedding_cache`), which also
+    paces the new ones to the provider's quota.
 
     Each ``Document``'s metadata
     (``{document, document_type, scheme, article_id, title[, part]}``) is carried
@@ -668,26 +670,13 @@ def build_faiss_index(
 
     Args:
         documents: Article chunks from :func:`build_chunks_from_pdfs`.
-        embeddings: Embedding client to use. Defaults to the Gemini provider via
-            :func:`get_embeddings`; tests inject a deterministic fake to stay offline.
+        embeddings: Embedding client to use. Defaults to the cached Gemini provider; tests
+            inject a deterministic fake to stay offline.
 
     Returns:
         A populated :class:`FAISS` vector store (not yet persisted).
     """
-    if embeddings is None:
-        embeddings = get_embeddings()
-
-    batch_size = config.EMBEDDING_TEXTS_PER_MINUTE
-    index = build_store(documents[:batch_size], embeddings)
-    for start in range(batch_size, len(documents), batch_size):
-        logger.info(
-            "Embedded %d/%d chunks; pausing %ds for the provider's rate limit.",
-            start,
-            len(documents),
-            _RATE_LIMIT_WINDOW_SECONDS,
-        )
-        time.sleep(_RATE_LIMIT_WINDOW_SECONDS)
-        index.add_documents(documents[start : start + batch_size])
+    index = build_store(documents, embeddings or CachedEmbeddings())
     logger.info("Built FAISS index with %d vectors.", index.index.ntotal)
     return index
 

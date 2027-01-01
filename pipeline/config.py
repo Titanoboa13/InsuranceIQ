@@ -57,6 +57,11 @@ BUSINESS_RULES_PATH: Path = PROJECT_ROOT / _get_str(
     "BUSINESS_RULES_PATH", "data/business_rules.json"
 )
 
+# Vectors of texts already embedded, so that re-ingestion pays only for new chunks. Gitignored.
+EMBEDDING_CACHE_PATH: Path = PROJECT_ROOT / _get_str(
+    "EMBEDDING_CACHE_PATH", "data/embedding_cache.sqlite3"
+)
+
 # Usage log for the monitoring page (SQLite; no question or answer text). Gitignored.
 REQUEST_LOG_PATH: Path = PROJECT_ROOT / _get_str(
     "REQUEST_LOG_PATH", "data/request_log.sqlite3"
@@ -83,6 +88,9 @@ EMBEDDING_DIMENSIONS: int = _get_int("EMBEDDING_DIMENSIONS", 768)
 # texts per minute; 90 leaves room for a few queries running alongside. Raise it on a
 # paid tier to make ingestion faster.
 EMBEDDING_TEXTS_PER_MINUTE: int = _get_int("EMBEDDING_TEXTS_PER_MINUTE", 90)
+
+# The free tier also allows 30,000 tokens per minute, which long chunks reach first.
+EMBEDDING_TOKENS_PER_MINUTE: int = _get_int("EMBEDDING_TOKENS_PER_MINUTE", 27_000)
 
 # models/gemini-3.5-flash-lite: fast, low-cost generation, and the replacement the
 # Gemini API itself names for gemini-2.5-flash, which now 404s for new API keys
@@ -113,6 +121,11 @@ CHUNK_SIZE: int = _get_int("CHUNK_SIZE", 1000)
 # must be split, without excessive duplication inflating the index.
 CHUNK_OVERLAP: int = _get_int("CHUNK_OVERLAP", 150)
 
+# Split an oversized article at sentence ends instead of between any two words. Fewer slices
+# open mid-sentence, but together with hybrid search it found less on the held-out questions;
+# the context builder repairs cut sentences anyway by joining neighbouring slices.
+SPLIT_AT_SENTENCES: bool = _get_bool("SPLIT_AT_SENTENCES", False)
+
 # --- Retrieval ---------------------------------------------------------------
 # top_k=8: the smallest value at which every article expected by the evaluation set reached
 # the context (recall 0.91 at 5, 1.00 at 8). It averages ~1300 context tokens and never
@@ -133,13 +146,20 @@ MAX_CHUNKS_PER_ARTICLE: int = _get_int("MAX_CHUNKS_PER_ARTICLE", 3)
 # the chunking changes.
 SIMILARITY_THRESHOLD: float = _get_float("SIMILARITY_THRESHOLD", 0.65)
 
-# Combine the vector ranking with a keyword (BM25) ranking. Off until the evaluation shows
-# that it finds more of the expected articles than vector search alone.
+# Combine the vector ranking with a keyword (BM25) ranking. Off because it did not hold up:
+# better than vector search on the tuning questions, worse on the held-out ones (README).
 HYBRID_SEARCH: bool = _get_bool("HYBRID_SEARCH", False)
 
 # Keyword search compares only the first characters of each word. Turkish puts its suffixes
 # at the end ("sigortacının", "sigortacıya"), so a fixed prefix is a dependency-free stemmer.
 KEYWORD_PREFIX_CHARS: int = _get_int("KEYWORD_PREFIX_CHARS", 5)
+
+# Let the LLM reorder the best candidates before the final top_k are kept. Costs a second LLM
+# call per question, so it stays off unless the measurements justify it.
+RERANK: bool = _get_bool("RERANK", False)
+
+# How many candidates the reranker reads: about 2.5 times the final top_k.
+RERANK_CANDIDATES: int = _get_int("RERANK_CANDIDATES", 20)
 
 # --- Output guardrails -------------------------------------------------------
 # Minimum lexical-overlap fraction between an answer and the retrieved context for
@@ -166,6 +186,19 @@ MAX_CONTEXT_TOKENS: int = _get_int("MAX_CONTEXT_TOKENS", 4000)
 # --- API serving -------------------------------------------------------------
 API_HOST: str = _get_str("API_HOST", "0.0.0.0")
 API_PORT: int = _get_int("API_PORT", 8000)
+
+# Limits for a public demo, where all visitors share one Gemini quota. 0 = no limit, the
+# default, because a local installation has one user.
+QUESTIONS_PER_VISITOR_HOUR: int = _get_int("QUESTIONS_PER_VISITOR_HOUR", 0)
+QUESTIONS_PER_DAY: int = _get_int("QUESTIONS_PER_DAY", 0)
+
+# Take the visitor's address from X-Forwarded-For. Only correct behind a hosting platform's
+# proxy; without one, anybody could send the header and dodge the limit.
+TRUST_PROXY_HEADERS: bool = _get_bool("TRUST_PROXY_HEADERS", False)
+
+# The built web UI (Next.js static export). Served by the API when present, so a deployment
+# is a single container.
+WEB_UI_PATH: Path = PROJECT_ROOT / _get_str("WEB_UI_PATH", "web/out")
 # Base URL the UI uses to reach the API. Defaults to a local run; docker-compose.yml
 # overrides it with the compose service name.
 API_BASE_URL: str = _get_str("API_BASE_URL", "http://localhost:8000")

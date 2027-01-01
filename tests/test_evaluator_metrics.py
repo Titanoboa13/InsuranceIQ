@@ -158,6 +158,8 @@ def _fake_run(mocker, tmp_path, outcomes: list) -> object:
         return_value=[_ANSWERABLE, replace(_OFF_TOPIC, split="test")],
     )
     mocker.patch.object(evaluator.RequestPacer, "wait")
+    mocker.patch.object(evaluator, "load_index")
+    mocker.patch.object(evaluator, "CachedEmbeddings")
     mocker.patch.object(evaluator, "answer_with_guardrails", side_effect=outcomes)
     return mocker.patch.object(evaluator, "retrieve", return_value=[])
 
@@ -196,3 +198,16 @@ def test_interrupted_run_keeps_its_answers_and_is_marked(mocker, tmp_path) -> No
     report = json.loads(path.read_text(encoding="utf-8"))
     assert report["complete"] is False
     assert [item["id"] for item in report["per_item"]] == [1]
+
+
+def test_runs_finished_before_an_interruption_get_their_own_report(mocker, tmp_path) -> None:
+    _fake_run(mocker, tmp_path, [_RIGHT, _REFUSED, _RIGHT, RuntimeError("quota")])
+
+    with pytest.raises(RuntimeError, match="quota"):
+        evaluator.run_evaluation(repeat=3)
+
+    (path,) = [p for p in tmp_path.glob("eval_*.json") if not p.stem.endswith("_partial")]
+    report = json.loads(path.read_text(encoding="utf-8"))
+    assert report["complete"] is True
+    assert report["aggregate"]["runs"]["n_runs"] == 1
+    assert len(report["per_item"]) == 2

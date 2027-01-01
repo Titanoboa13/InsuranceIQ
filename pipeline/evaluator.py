@@ -41,13 +41,14 @@ import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
-from functools import lru_cache
+from functools import lru_cache, partial
 from pathlib import Path
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from pipeline import config
 from pipeline.context_builder import build_context
+from pipeline.embedding_cache import CachedEmbeddings
 from pipeline.generator import (  # noqa: F401 (REFUSAL_MESSAGE re-exported by contract)
     GeneratedAnswer,
     REFUSAL_MESSAGE,
@@ -56,7 +57,7 @@ from pipeline.generator import (  # noqa: F401 (REFUSAL_MESSAGE re-exported by c
     message_text,
 )
 from pipeline.guardrails import DISCLAIMER, answer_with_guardrails, check_input
-from pipeline.retriever import RetrievedChunk, retrieve
+from pipeline.retriever import RetrievedChunk, load_index, retrieve
 from pipeline.text_utils import turkish_fold
 
 logger = logging.getLogger(__name__)
@@ -711,7 +712,8 @@ def write_results(
     """
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    out_path = RESULTS_DIR / f"eval_{timestamp}.json"
+    suffix = "" if complete else "_partial"
+    out_path = RESULTS_DIR / f"eval_{timestamp}{suffix}.json"
 
     report = {
         "generated_at": datetime.now().isoformat(timespec="seconds"),
@@ -814,7 +816,8 @@ def run_evaluation(
 
     Raises:
         Exception: Whatever stopped the run (usually an exhausted quota). The results so
-            far are written first, marked incomplete.
+            far are written first, marked incomplete, and the runs that did finish get a
+            report of their own.
     """
     items = [i for i in load_ground_truth() if split is None or i.split == split]
     if limit is not None:
@@ -824,7 +827,11 @@ def run_evaluation(
         logger.info("LLM judge ENABLED: answerable items scored by semantic entailment.")
 
     pacer = RequestPacer(config.GENERATION_REQUESTS_PER_MINUTE)
-    fetch_chunks = lru_cache(maxsize=None)(retrieve)
+    # The untimed retrieval may use cached vectors; the timed one must pay for the embedding
+    # like a real question, or the latency would look better than it is.
+    fetch_chunks = lru_cache(maxsize=None)(
+        partial(retrieve, index=load_index(CachedEmbeddings()))
+    )
     runs: list[list[ItemResult]] = []
     try:
         for _ in range(repeat):
@@ -836,10 +843,18 @@ def run_evaluation(
     except BaseException:  # Ctrl+C included: the answers so far cost quota.
         path = write_results({}, [r for run in runs for r in run], complete=False)
         logger.error("Evaluation stopped early; partial results are in %s", path)
+        finished = [run for run in runs if len(run) == len(items)]
+        if finished:
+            _report(finished, items)
         raise
 
+    return _report(runs, items)
+
+
+def _report(runs: list[list[ItemResult]], items: list[EvalItem]) -> dict:
+    """Aggregate, save and print completed runs; an interrupted evaluation keeps them too."""
     results = [r for run in runs for r in run]
-    aggregate_block = aggregate(results, items * repeat)
+    aggregate_block = aggregate(results, items * len(runs))
     aggregate_block["runs"] = summarize_runs(runs)
 
     out_path = write_results(aggregate_block, results)
